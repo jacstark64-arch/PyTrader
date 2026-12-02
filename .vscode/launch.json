@@ -5,6 +5,15 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "Ejecutar PyTrader (PyQt6)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/F_Trader_4.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
             "type": "chrome",
             "request": "launch",
             "name": "Iniciar Chrome para localhost",

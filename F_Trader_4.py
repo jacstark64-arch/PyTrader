@@ -1,9 +1,9 @@
-#***********************************************************
+# ***********************************************************
 #
-#            26/11/2026
+#            02/12/2026
 #            Mi Screener V8
 #
-#***********************************************************
+# ***********************************************************
 import sys
 import time
 import os
@@ -75,6 +75,7 @@ from urllib.parse import quote
 
 try:
     from PyQt6.QtWebEngineWidgets import QWebEngineView
+
     HAS_WEBENGINE = True
 except ImportError:
     QWebEngineView = None
@@ -124,7 +125,7 @@ def load_env_file(path: Path) -> None:
 
         key, value = line.split("=", 1)
         key = key.strip()
-        value = value.strip().strip('"\'')
+        value = value.strip().strip("\"'")
         if key and key not in os.environ:
             os.environ[key] = value
 
@@ -303,16 +304,27 @@ def download_data_safe(ticker, period="1y", interval="1d", max_retries=3):
 
 def period_for_week_count(week_count, configured_period):
     needed = (
-        "1y" if week_count <= 52 else
-        "2y" if week_count <= 104 else
-        "5y" if week_count <= 260 else
-        "10y" if week_count <= 520 else "max"
+        "1y"
+        if week_count <= 52
+        else (
+            "2y"
+            if week_count <= 104
+            else "5y" if week_count <= 260 else "10y" if week_count <= 520 else "max"
+        )
     )
-    rank = {"1mo": 0, "3mo": 0, "6mo": 0, "ytd": 0, "1y": 1,
-            "2y": 2, "5y": 3, "10y": 4, "max": 5}
+    rank = {
+        "1mo": 0,
+        "3mo": 0,
+        "6mo": 0,
+        "ytd": 0,
+        "1y": 1,
+        "2y": 2,
+        "5y": 3,
+        "10y": 4,
+        "max": 5,
+    }
     configured = str(configured_period).strip().lower()
     return configured if rank.get(configured, 1) >= rank[needed] else needed
-
 
 
 def load_tickers(filename):
@@ -439,7 +451,11 @@ def get_trailing_eps(ticker):
     try:
         ticker_obj = yf.Ticker(normalize_ticker(ticker))
         info = getattr(ticker_obj, "info", None) or {}
-        if info.get("currency") and info.get("financialCurrency") and info["currency"] != info["financialCurrency"]:
+        if (
+            info.get("currency")
+            and info.get("financialCurrency")
+            and info["currency"] != info["financialCurrency"]
+        ):
             return None
         value = info.get("trailingEps")
         if value is not None and np.isfinite(float(value)) and float(value) != 0:
@@ -452,7 +468,11 @@ def get_trailing_eps(ticker):
 def get_pe_ratio(ticker, price=None):
     if price is not None:
         eps = get_trailing_eps(ticker)
-        return float(price) / eps if eps is not None and np.isfinite(float(price)) else None
+        return (
+            float(price) / eps
+            if eps is not None and np.isfinite(float(price))
+            else None
+        )
     try:
         info = yf.Ticker(normalize_ticker(ticker)).info or {}
         value = info.get("trailingPE")
@@ -467,11 +487,26 @@ def rate_fundamentals(metrics):
     score = 0
     evaluated = 0
     factors = (
-        ("trailingPE", lambda value: -1 if value <= 0 or value > 40 else 1 if value <= 25 else 0),
-        ("returnOnEquity", lambda value: 1 if value >= 0.15 else 0 if value >= 0.05 else -1),
-        ("profitMargins", lambda value: 1 if value >= 0.15 else 0 if value >= 0.05 else -1),
-        ("debtToEquity", lambda value: -1 if value < 0 or value > 200 else 1 if value <= 100 else 0),
-        ("revenueGrowth", lambda value: 1 if value >= 0.08 else 0 if value >= 0 else -1),
+        (
+            "trailingPE",
+            lambda value: -1 if value <= 0 or value > 40 else 1 if value <= 25 else 0,
+        ),
+        (
+            "returnOnEquity",
+            lambda value: 1 if value >= 0.15 else 0 if value >= 0.05 else -1,
+        ),
+        (
+            "profitMargins",
+            lambda value: 1 if value >= 0.15 else 0 if value >= 0.05 else -1,
+        ),
+        (
+            "debtToEquity",
+            lambda value: -1 if value < 0 or value > 200 else 1 if value <= 100 else 0,
+        ),
+        (
+            "revenueGrowth",
+            lambda value: 1 if value >= 0.08 else 0 if value >= 0 else -1,
+        ),
     )
     for key, evaluate in factors:
         raw_value = metrics.get(key)
@@ -493,7 +528,11 @@ def rate_fundamentals(metrics):
     except (TypeError, ValueError):
         pe = np.nan
     if evaluated < 3 or not np.isfinite(pe):
-        return "Sin datos", "#94a3b8", "Falta el PER o hay menos de tres fundamentales válidos."
+        return (
+            "Sin datos",
+            "#94a3b8",
+            "Falta el PER o hay menos de tres fundamentales válidos.",
+        )
 
     average = score / evaluated
     if average >= 0.4:
@@ -515,13 +554,15 @@ def wilder_average(values, period):
     valid = values.dropna()
     if len(valid) < period:
         return result
-    seeded = valid.iloc[period - 1:].copy()
+    seeded = valid.iloc[period - 1 :].copy()
     seeded.iloc[0] = valid.iloc[:period].mean()
     result.loc[seeded.index] = seeded.ewm(alpha=1 / period, adjust=False).mean()
     return result
 
 
-def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, benchmark=None):
+def calculate_indicators(
+    dataframe, pe_ratio=None, params=None, eps_ttm=None, benchmark=None
+):
     """
     Calcula indicadores Smart Money, CFI, Flow, Tendencia, RSI, MACD, PER y señales.
     """
@@ -573,20 +614,24 @@ def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, be
     data["cfi_ma"] = data["cfi"].ewm(span=20, adjust=False).mean()
     data["cfi_up"] = data["cfi"] > data["cfi_ma"]
 
-    weekly = data.resample("W").agg({
-        "Open": "first",
-        "High": "max",
-        "Low": "min",
-        "Close": "last",
-        "Volume": "sum",
-    })
+    weekly = data.resample("W").agg(
+        {
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+            "Close": "last",
+            "Volume": "sum",
+        }
+    )
 
     weekly_cfi_raw = weekly["Volume"] * (weekly["Close"] - weekly["Open"])
     weekly["cfi_w"] = weekly_cfi_raw.ewm(span=20, adjust=False).mean()
     weekly["cfi_w_ma"] = weekly["cfi_w"].ewm(span=20, adjust=False).mean()
     weekly["cfi_w_up"] = weekly["cfi_w"] > weekly["cfi_w_ma"]
     # Only propagate completed weeks; never use a future weekly close.
-    data["cfi_w_up"] = weekly["cfi_w_up"].reindex(data.index, method="ffill").fillna(False)
+    data["cfi_w_up"] = (
+        weekly["cfi_w_up"].reindex(data.index, method="ffill").fillna(False)
+    )
 
     data["vol_ma"] = data["Volume"].rolling(50).mean()
     data["vol_strong"] = data["Volume"] > data["vol_ma"]
@@ -609,25 +654,34 @@ def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, be
     data["rsi_bullish"] = (data["rsi"] > 50) & (data["rsi"] > data["rsi"].shift(1))
     data["rsi_oversold"] = data["rsi"] <= rsi_oversold
     data["rsi_overbought"] = data["rsi"] >= rsi_overbought
-    data["rsi_up"] = (avg_gain.notna() & avg_gain.shift(1).notna() &
-                      (data["rsi"] > data["rsi"].shift(1)))
+    data["rsi_up"] = (
+        avg_gain.notna()
+        & avg_gain.shift(1).notna()
+        & (data["rsi"] > data["rsi"].shift(1))
+    )
     data["momentum"] = data["Close"].diff(int(indicator_params["momentum_period"]))
     data["momentum_ok"] = (
-        (data["momentum"] > float(indicator_params["momentum_min"])) &
-        (data["momentum"] < float(indicator_params["momentum_max"]))
-    )
+        data["momentum"] > float(indicator_params["momentum_min"])
+    ) & (data["momentum"] < float(indicator_params["momentum_max"]))
 
     volume_delta = data["Volume"].diff()
-    volume_gain = wilder_average(volume_delta.clip(lower=0), int(indicator_params["volume_rsi_period"]))
-    volume_loss = wilder_average(-volume_delta.clip(upper=0), int(indicator_params["volume_rsi_period"]))
+    volume_gain = wilder_average(
+        volume_delta.clip(lower=0), int(indicator_params["volume_rsi_period"])
+    )
+    volume_loss = wilder_average(
+        -volume_delta.clip(upper=0), int(indicator_params["volume_rsi_period"])
+    )
     data["rsi_volume"] = 100 - 100 / (1 + volume_gain / volume_loss.replace(0, np.nan))
     data.loc[(volume_loss == 0) & (volume_gain > 0), "rsi_volume"] = 100
     data.loc[(volume_loss == 0) & (volume_gain == 0), "rsi_volume"] = 50
     data["rsi_volume_up"] = data["rsi_volume"] > data["rsi_volume"].shift(1)
     vwma_period = int(indicator_params["vwma_period"])
-    data["vwma"] = ((data["Close"] * data["Volume"]).rolling(vwma_period).sum() /
-                    data["Volume"].rolling(vwma_period).sum().replace(0, np.nan))
-    data["risk"] = (data["Close"] - data["vwma"]).abs() / data["Close"].replace(0, np.nan) * 100
+    data["vwma"] = (data["Close"] * data["Volume"]).rolling(vwma_period).sum() / data[
+        "Volume"
+    ].rolling(vwma_period).sum().replace(0, np.nan)
+    data["risk"] = (
+        (data["Close"] - data["vwma"]).abs() / data["Close"].replace(0, np.nan) * 100
+    )
     data["change_pct"] = data["Close"].pct_change(fill_method=None) * 100
     data["beta"] = np.nan
     if benchmark is not None and not benchmark.empty:
@@ -637,25 +691,33 @@ def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, be
         beta_period = int(indicator_params["beta_period"])
         bench_std = benchmark_returns.rolling(beta_period).std(ddof=0)
         data["beta"] = (
-            returns.rolling(beta_period).corr(benchmark_returns) *
-            returns.rolling(beta_period).std(ddof=0) / bench_std.replace(0, np.nan)
+            returns.rolling(beta_period).corr(benchmark_returns)
+            * returns.rolling(beta_period).std(ddof=0)
+            / bench_std.replace(0, np.nan)
         )
 
     ema_fast = data["Close"].ewm(span=macd_fast, adjust=False).mean()
     ema_slow = data["Close"].ewm(span=macd_slow, adjust=False).mean()
     data["macd"] = ema_fast - ema_slow
     data["macd_signal"] = data["macd"].ewm(span=macd_signal, adjust=False).mean()
-    data["macd_bullish"] = (data["macd"] > data["macd_signal"]) & (data["macd"] > data["macd"].shift(1))
+    data["macd_bullish"] = (data["macd"] > data["macd_signal"]) & (
+        data["macd"] > data["macd"].shift(1)
+    )
 
     typical_price = (data["High"] + data["Low"] + data["Close"]) / 3
-    data["vwap"] = (typical_price * data["Volume"]).cumsum() / data["Volume"].cumsum().replace(0, np.nan)
+    data["vwap"] = (typical_price * data["Volume"]).cumsum() / data[
+        "Volume"
+    ].cumsum().replace(0, np.nan)
     data["vwap_bullish"] = data["Close"] > data["vwap"]
 
-    true_range = pd.concat([
-        data["High"] - data["Low"],
-        (data["High"] - data["Close"].shift(1)).abs(),
-        (data["Low"] - data["Close"].shift(1)).abs(),
-    ], axis=1).max(axis=1)
+    true_range = pd.concat(
+        [
+            data["High"] - data["Low"],
+            (data["High"] - data["Close"].shift(1)).abs(),
+            (data["Low"] - data["Close"].shift(1)).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
     true_range.iloc[0] = np.nan
     up_move = data["High"] - data["High"].shift(1)
     down_move = data["Low"].shift(1) - data["Low"]
@@ -668,11 +730,17 @@ def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, be
     di_sum = plus_di + minus_di
     dx = 100 * (plus_di - minus_di).abs() / di_sum.replace(0, np.nan)
     dx = dx.mask((di_sum == 0) | (atr == 0), 0.0)
-    data["adx"] = wilder_average(dx, int(indicator_params.get("adx_smoothing", adx_period)))
+    data["adx"] = wilder_average(
+        dx, int(indicator_params.get("adx_smoothing", adx_period))
+    )
     data["adx_strong"] = data["adx"] >= adx_threshold
 
-    eps_available = eps_ttm is not None and np.isfinite(float(eps_ttm)) and float(eps_ttm) != 0
-    per_available = eps_available or (pe_ratio is not None and np.isfinite(float(pe_ratio)))
+    eps_available = (
+        eps_ttm is not None and np.isfinite(float(eps_ttm)) and float(eps_ttm) != 0
+    )
+    per_available = eps_available or (
+        pe_ratio is not None and np.isfinite(float(pe_ratio))
+    )
     if eps_available:
         data["per"] = data["Close"] / float(eps_ttm)
         data["per_support"] = (data["per"] > 0) & (data["per"] < per_max)
@@ -684,74 +752,93 @@ def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, be
         data["per_support"] = False
 
     data["accumulation"] = (
-        data["vol_strong"] &
-        (data["close_pos"] > 0.6) &
-        (data["Close"] >= data["Open"])
+        data["vol_strong"] & (data["close_pos"] > 0.6) & (data["Close"] >= data["Open"])
     )
     data["distribution"] = (
-        data["vol_strong"] &
-        (data["close_pos"] < 0.4) &
-        (data["Close"] <= data["Open"])
+        data["vol_strong"] & (data["close_pos"] < 0.4) & (data["Close"] <= data["Open"])
     )
 
     data["ema21"] = data["Close"].ewm(span=21, adjust=False).mean()
     data["sma50"] = data["Close"].rolling(50).mean()
     data["sma200"] = data["Close"].rolling(200).mean()
     data["trend_up"] = (
-        (data["Close"] > data["ema21"]) &
-        (data["ema21"] > data["sma50"]) &
-        (data["sma50"] > data["sma200"])
+        (data["Close"] > data["ema21"])
+        & (data["ema21"] > data["sma50"])
+        & (data["sma50"] > data["sma200"])
     )
 
     # A pivot at t-5 becomes known only after five bars on its right.
-    pivot_low = (
-        (data["Low"].shift(5) <= data["Low"].shift(6).rolling(5).min()) &
-        (data["Low"].shift(5) < data["Low"].rolling(5).min())
+    pivot_low = (data["Low"].shift(5) <= data["Low"].shift(6).rolling(5).min()) & (
+        data["Low"].shift(5) < data["Low"].rolling(5).min()
     )
-    pivot_high = (
-        (data["High"].shift(5) >= data["High"].shift(6).rolling(5).max()) &
-        (data["High"].shift(5) > data["High"].rolling(5).max())
+    pivot_high = (data["High"].shift(5) >= data["High"].shift(6).rolling(5).max()) & (
+        data["High"].shift(5) > data["High"].rolling(5).max()
     )
     previous_low = data["Low"].shift(5).where(pivot_low).ffill().shift(1)
     previous_low_flow = data["flow_smooth"].shift(5).where(pivot_low).ffill().shift(1)
     previous_high = data["High"].shift(5).where(pivot_high).ffill().shift(1)
     previous_high_flow = data["flow_smooth"].shift(5).where(pivot_high).ffill().shift(1)
     data["bull_div"] = (
-        pivot_low &
-        (data["Low"].shift(5) < previous_low) &
-        (data["flow_smooth"].shift(5) > previous_low_flow)
+        pivot_low
+        & (data["Low"].shift(5) < previous_low)
+        & (data["flow_smooth"].shift(5) > previous_low_flow)
     )
     data["bear_div"] = (
-        pivot_high &
-        (data["High"].shift(5) > previous_high) &
-        (data["flow_smooth"].shift(5) < previous_high_flow)
+        pivot_high
+        & (data["High"].shift(5) > previous_high)
+        & (data["flow_smooth"].shift(5) < previous_high_flow)
     )
 
     positions = pd.Series(np.arange(len(data)), index=data.index)
     div_window = int(indicator_params["divergence_window"])
-    data["bull_recent"] = (positions - positions.where(data["bull_div"]).ffill()) <= div_window
-    data["bear_recent"] = (positions - positions.where(data["bear_div"]).ffill()) <= div_window
-    buy_filter = (data["momentum_ok"] & data["rsi_up"] &
-                  (data["rsi"] < float(indicator_params["rsi_max_buy"])))
+    data["bull_recent"] = (
+        positions - positions.where(data["bull_div"]).ffill()
+    ) <= div_window
+    data["bear_recent"] = (
+        positions - positions.where(data["bear_div"]).ffill()
+    ) <= div_window
+    buy_filter = (
+        data["momentum_ok"]
+        & data["rsi_up"]
+        & (data["rsi"] < float(indicator_params["rsi_max_buy"]))
+    )
     data["buy_pro"] = (
-        data["trend_up"] &
-        data["cfi_up"] &
-        ((data["flow_smooth"] > 0) | data["accumulation"]) &
-        buy_filter
+        data["trend_up"]
+        & data["cfi_up"]
+        & ((data["flow_smooth"] > 0) | data["accumulation"])
+        & buy_filter
     )
     data["buy_early"] = data["bull_recent"] & (data["flow_smooth"] > 0) & buy_filter
-    data["sell"] = data["distribution"] | data["bear_recent"] | (data["flow_smooth"] < 0)
+    data["sell"] = (
+        data["distribution"] | data["bear_recent"] | (data["flow_smooth"] < 0)
+    )
     data["institutional_entry"] = (
-        data["trend_up"] & data["cfi_up"] & data["cfi_w_up"] &
-        data["vol_strong"] & data["accumulation"]
+        data["trend_up"]
+        & data["cfi_up"]
+        & data["cfi_w_up"]
+        & data["vol_strong"]
+        & data["accumulation"]
     )
 
     bool_cols = [
-        "cfi_up", "cfi_w_up", "vol_strong", "accumulation",
-        "distribution", "trend_up", "bull_div", "bear_div",
-        "buy_pro", "buy_early", "sell", "rsi_bullish",
-        "rsi_oversold", "rsi_overbought", "macd_bullish",
-        "per_support", "vwap_bullish", "adx_strong",
+        "cfi_up",
+        "cfi_w_up",
+        "vol_strong",
+        "accumulation",
+        "distribution",
+        "trend_up",
+        "bull_div",
+        "bear_div",
+        "buy_pro",
+        "buy_early",
+        "sell",
+        "rsi_bullish",
+        "rsi_oversold",
+        "rsi_overbought",
+        "macd_bullish",
+        "per_support",
+        "vwap_bullish",
+        "adx_strong",
     ]
     data[bool_cols] = data[bool_cols].fillna(False)
 
@@ -766,25 +853,30 @@ def calculate_indicators(dataframe, pe_ratio=None, params=None, eps_ttm=None, be
     # Si no hay PE ratio, se excluye del denominador para no penalizar
     # injustamente a empresas sin ese dato (ETFs, algunos mercados, etc.)
     total_weight = (
-        weight_trend + weight_cfi_daily + weight_cfi_weekly +
-        weight_accumulation + weight_flow +
-        score_weight_rsi + score_weight_macd +
-        score_weight_adx + score_weight_vwap +
-        (score_weight_per if per_available else 0.0)
+        weight_trend
+        + weight_cfi_daily
+        + weight_cfi_weekly
+        + weight_accumulation
+        + weight_flow
+        + score_weight_rsi
+        + score_weight_macd
+        + score_weight_adx
+        + score_weight_vwap
+        + (score_weight_per if per_available else 0.0)
     )
     if total_weight <= 0:
         total_weight = 1.0
 
     raw_score = (
-        (data["trend_up"].astype(int) * weight_trend) +
-        (data["cfi_up"].astype(int) * weight_cfi_daily) +
-        (data["cfi_w_up"].astype(int) * weight_cfi_weekly) +
-        (data["accumulation"].astype(int) * weight_accumulation) +
-        ((data["flow_smooth"] > 0).astype(int) * weight_flow) +
-        (data["rsi_bullish"].astype(int) * score_weight_rsi) +
-        (data["macd_bullish"].astype(int) * score_weight_macd) +
-        (data["adx_strong"].astype(int) * score_weight_adx) +
-        (data["vwap_bullish"].astype(int) * score_weight_vwap)
+        (data["trend_up"].astype(int) * weight_trend)
+        + (data["cfi_up"].astype(int) * weight_cfi_daily)
+        + (data["cfi_w_up"].astype(int) * weight_cfi_weekly)
+        + (data["accumulation"].astype(int) * weight_accumulation)
+        + ((data["flow_smooth"] > 0).astype(int) * weight_flow)
+        + (data["rsi_bullish"].astype(int) * score_weight_rsi)
+        + (data["macd_bullish"].astype(int) * score_weight_macd)
+        + (data["adx_strong"].astype(int) * score_weight_adx)
+        + (data["vwap_bullish"].astype(int) * score_weight_vwap)
     )
     if per_available:
         raw_score = raw_score + (data["per_support"].astype(int) * score_weight_per)
@@ -902,7 +994,9 @@ class OptionsDialog(QDialog):
             self.setStyleSheet(parent.styleSheet())
 
         self.period = QComboBox()
-        self.period.addItems(["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"])
+        self.period.addItems(
+            ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"]
+        )
         self.period.setEditable(True)
 
         self.interval = QComboBox()
@@ -1060,10 +1154,13 @@ class OptionsDialog(QDialog):
 
     def options(self):
         return {
-            "period": self.period.currentText().strip() or DEFAULT_APP_OPTIONS["period"],
-            "interval": self.interval.currentText().strip() or DEFAULT_APP_OPTIONS["interval"],
+            "period": self.period.currentText().strip()
+            or DEFAULT_APP_OPTIONS["period"],
+            "interval": self.interval.currentText().strip()
+            or DEFAULT_APP_OPTIONS["interval"],
             "delay_between_requests": self.delay.value(),
-            "results_directory": self.results_directory.text().strip() or str(RESULTS_DIR),
+            "results_directory": self.results_directory.text().strip()
+            or str(RESULTS_DIR),
             "min_score_to_display": self.min_score_table.value(),
             "min_max_weeks": self.min_max_weeks.value(),
             "indicator_rsi_period": self.rsi_period.value(),
@@ -1162,7 +1259,9 @@ class AnalysisThread(QThread):
         benchmark = None
         if self.tickers and not self._stop_requested:
             data_period = period_for_week_count(MIN_MAX_WEEKS, PERIOD)
-            benchmark, _ = download_data_safe("^GSPC", period=data_period, interval=INTERVAL)
+            benchmark, _ = download_data_safe(
+                "^GSPC", period=data_period, interval=INTERVAL
+            )
             if benchmark is None:
                 self.progress.emit("Sin datos del S&P 500: Beta no disponible.")
         for ticker in self.tickers:
@@ -1172,7 +1271,9 @@ class AnalysisThread(QThread):
                 return
 
             self.progress.emit(f"Analizando {ticker}...")
-            stock_data, error_msg = download_data_safe(ticker, period=data_period, interval=INTERVAL)
+            stock_data, error_msg = download_data_safe(
+                ticker, period=data_period, interval=INTERVAL
+            )
 
             if self._stop_requested:
                 self.progress.emit("Análisis cancelado.")
@@ -1217,8 +1318,14 @@ class AnalysisThread(QThread):
                 result = {
                     "Ticker": ticker,
                     "Precio": round(float(last["Close"]), 2),
-                    "Máximo semanas": "SI" if float(last["High"]) >= rolling_high * (1 - 1e-8) else "NO",
-                    "Mínimo semanas": "SI" if float(last["Low"]) <= rolling_low * (1 + 1e-8) else "NO",
+                    "Máximo semanas": (
+                        "SI"
+                        if float(last["High"]) >= rolling_high * (1 - 1e-8)
+                        else "NO"
+                    ),
+                    "Mínimo semanas": (
+                        "SI" if float(last["Low"]) <= rolling_low * (1 + 1e-8) else "NO"
+                    ),
                     "Signal": str(last["signal"]),
                     "Score": round(float(last["score"])),
                     "Trend": "SI" if last["trend_up"] else "NO",
@@ -1226,25 +1333,54 @@ class AnalysisThread(QThread):
                     "CFI Semanal": "FUERTE" if last["cfi_w_up"] else "DEBIL",
                     "Flow": "COMPRANDO" if last["flow_smooth"] > 0 else "VENDIENDO",
                     "Smart Money": (
-                        "ACUMULANDO" if last["accumulation"]
-                        else "DISTRIBUYENDO" if last["distribution"]
-                        else "NEUTRO"
+                        "ACUMULANDO"
+                        if last["accumulation"]
+                        else "DISTRIBUYENDO" if last["distribution"] else "NEUTRO"
                     ),
                     "RSI": round(float(last["rsi"]), 1),
-                    "RSI Vol.": round(float(last["rsi_volume"]), 2) if pd.notna(last["rsi_volume"]) else "N/A",
-                    "Momentum": round(float(last["momentum"]), 2) if pd.notna(last["momentum"]) else "N/A",
+                    "RSI Vol.": (
+                        round(float(last["rsi_volume"]), 2)
+                        if pd.notna(last["rsi_volume"])
+                        else "N/A"
+                    ),
+                    "Momentum": (
+                        round(float(last["momentum"]), 2)
+                        if pd.notna(last["momentum"])
+                        else "N/A"
+                    ),
                     "MACD": round(float(last["macd"]), 2),
-                    "PER": round(float(last["per"]), 2) if pd.notna(last["per"]) else "N/A",
+                    "PER": (
+                        round(float(last["per"]), 2) if pd.notna(last["per"]) else "N/A"
+                    ),
                     "ADX": round(float(last["adx"]), 1),
-                    "VWMA": round(float(last["vwma"]), 2) if pd.notna(last["vwma"]) else "N/A",
-                    "Riesgo %": round(float(last["risk"]), 2) if pd.notna(last["risk"]) else "N/A",
-                    "Beta": round(float(last["beta"]), 2) if pd.notna(last["beta"]) else "N/A",
-                    "Dif. %": round(float(last["change_pct"]), 2) if pd.notna(last["change_pct"]) else "N/A",
-                    "Entrada Institucional": "SI" if last["institutional_entry"] else "NO",
+                    "VWMA": (
+                        round(float(last["vwma"]), 2)
+                        if pd.notna(last["vwma"])
+                        else "N/A"
+                    ),
+                    "Riesgo %": (
+                        round(float(last["risk"]), 2)
+                        if pd.notna(last["risk"])
+                        else "N/A"
+                    ),
+                    "Beta": (
+                        round(float(last["beta"]), 2)
+                        if pd.notna(last["beta"])
+                        else "N/A"
+                    ),
+                    "Dif. %": (
+                        round(float(last["change_pct"]), 2)
+                        if pd.notna(last["change_pct"])
+                        else "N/A"
+                    ),
+                    "Entrada Institucional": (
+                        "SI" if last["institutional_entry"] else "NO"
+                    ),
                     "VWAP": "ENCIMA" if last["vwap_bullish"] else "DEBAJO",
                     "Vol Relativo": (
                         round(float(last["Volume"]) / float(last["vol_ma"]), 2)
-                        if float(last["vol_ma"]) > 0 else 0
+                        if float(last["vol_ma"]) > 0
+                        else 0
                     ),
                     "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 }
@@ -1273,9 +1409,18 @@ class FundamentalDataThread(QThread):
                 metrics = {
                     key: info.get(key)
                     for key in (
-                        "longName", "sector", "marketCap", "currency", "trailingPE",
-                        "forwardPE", "priceToBook", "returnOnEquity", "profitMargins",
-                        "debtToEquity", "revenueGrowth", "dividendYield",
+                        "longName",
+                        "sector",
+                        "marketCap",
+                        "currency",
+                        "trailingPE",
+                        "forwardPE",
+                        "priceToBook",
+                        "returnOnEquity",
+                        "profitMargins",
+                        "debtToEquity",
+                        "revenueGrowth",
+                        "dividendYield",
                     )
                 }
             except Exception as exc:
@@ -1293,17 +1438,26 @@ class CompanyInfoThread(QThread):
 
     def run(self):
         details = {
-            "name": "No disponible", "market": "No disponible",
-            "sector": "No disponible", "history": [], "interval": self.interval,
+            "name": "No disponible",
+            "market": "No disponible",
+            "sector": "No disponible",
+            "history": [],
+            "interval": self.interval,
         }
         ticker = yf.Ticker(normalize_ticker(self.ticker))
         try:
             info = ticker.info or {}
-            details.update({
-                "name": info.get("longName") or info.get("shortName") or "No disponible",
-                "market": info.get("fullExchangeName") or info.get("exchange") or "No disponible",
-                "sector": info.get("sector") or "No disponible",
-            })
+            details.update(
+                {
+                    "name": info.get("longName")
+                    or info.get("shortName")
+                    or "No disponible",
+                    "market": info.get("fullExchangeName")
+                    or info.get("exchange")
+                    or "No disponible",
+                    "sector": info.get("sector") or "No disponible",
+                }
+            )
         except Exception:
             pass
         try:
@@ -1320,7 +1474,9 @@ class CompanyInfoThread(QThread):
                         for key in ("Open", "High", "Low", "Close", "Volume")
                     },
                 }
-                for index, row in history.dropna(subset=["Open", "High", "Low", "Close"]).iterrows()
+                for index, row in history.dropna(
+                    subset=["Open", "High", "Low", "Close"]
+                ).iterrows()
             ]
         except Exception:
             pass
@@ -1347,13 +1503,18 @@ class MiniPriceChart(QWidget):
         painter.fillRect(self.rect(), QColor("#ffffff"))
         painter.setPen(QColor("#263238"))
         painter.drawText(7, 17, self.ticker)
-        for offset, label, color in ((116, "SMA 20", "#d946ef"), (58, "SMA 50", "#f97316"),
-                                     (0, "SMA 200", "#eab308")):
+        for offset, label, color in (
+            (116, "SMA 20", "#d946ef"),
+            (58, "SMA 50", "#f97316"),
+            (0, "SMA 200", "#eab308"),
+        ):
             painter.setPen(QColor(color))
             painter.drawText(self.width() - 8 - 55 - offset, 17, label)
         if not self.values or not isinstance(self.values[0], dict):
             painter.setPen(QColor("#718096"))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Gráfico no disponible")
+            painter.drawText(
+                self.rect(), Qt.AlignmentFlag.AlignCenter, "Gráfico no disponible"
+            )
             return
         data = self.values[-220:]
         w, h = self.width(), self.height()
@@ -1363,7 +1524,7 @@ class MiniPriceChart(QWidget):
         lows = [x["Low"] for x in data]
         highs = [x["High"] for x in data]
         lo, hi = min(lows), max(highs)
-        pad = max((hi - lo) * .06, abs(hi) * .001)
+        pad = max((hi - lo) * 0.06, abs(hi) * 0.001)
         lo, hi = lo - pad, hi + pad
         span = hi - lo or 1
         xstep = (w - left - right) / max(1, len(data))
@@ -1379,24 +1540,39 @@ class MiniPriceChart(QWidget):
             painter.setPen(QPen(QColor("#d5dce1"), 1, Qt.PenStyle.DotLine))
         max_volume = max((x.get("Volume", 0) for x in data), default=1) or 1
         for idx, candle in enumerate(data):
-            x = left + (idx + .5) * xstep
+            x = left + (idx + 0.5) * xstep
             up = candle["Close"] >= candle["Open"]
             color = QColor("#16a34a" if up else "#ef4444")
             painter.setPen(QPen(color, 1))
-            painter.drawLine(int(x), int(y_price(candle["High"])), int(x), int(y_price(candle["Low"])))
+            painter.drawLine(
+                int(x),
+                int(y_price(candle["High"])),
+                int(x),
+                int(y_price(candle["Low"])),
+            )
             y1, y2 = y_price(candle["Open"]), y_price(candle["Close"])
             body_h = max(1, abs(y1 - y2))
-            painter.fillRect(int(x - max(1, xstep * .32)), int(min(y1, y2)),
-                             max(2, int(xstep * .64)), int(body_h), color)
+            painter.fillRect(
+                int(x - max(1, xstep * 0.32)),
+                int(min(y1, y2)),
+                max(2, int(xstep * 0.64)),
+                int(body_h),
+                color,
+            )
             vol_h = candle.get("Volume", 0) / max_volume * max(8, bottom - vol_top)
-            painter.fillRect(int(x - max(1, xstep * .32)), int(bottom - vol_h),
-                             max(2, int(xstep * .64)), int(vol_h), QColor("#aab6bd"))
+            painter.fillRect(
+                int(x - max(1, xstep * 0.32)),
+                int(bottom - vol_h),
+                max(2, int(xstep * 0.64)),
+                int(vol_h),
+                QColor("#aab6bd"),
+            )
         closes = [x["Close"] for x in data]
         for window, color in ((20, "#d946ef"), (50, "#f97316"), (200, "#eab308")):
             points = QPolygonF()
             for idx in range(window - 1, len(closes)):
-                avg = sum(closes[idx - window + 1:idx + 1]) / window
-                points.append(QPointF(left + (idx + .5) * xstep, y_price(avg)))
+                avg = sum(closes[idx - window + 1 : idx + 1]) / window
+                points.append(QPointF(left + (idx + 0.5) * xstep, y_price(avg)))
             if len(points) > 1:
                 painter.setPen(QPen(QColor(color), 1))
                 painter.drawPolyline(points)
@@ -1417,10 +1593,7 @@ def export_a_punto(results, filename=A_PUNTO_FILE, min_score=A_PUNTO_MIN_SCORE):
     a min_score, conservando el formato TradingView:
         NASDAQ:GNTX,NYSE:HPE,LSE:IES,...
     """
-    selected = [
-        row for row in results
-        if int(row.get("Score", 0)) > min_score
-    ]
+    selected = [row for row in results if int(row.get("Score", 0)) > min_score]
 
     symbols = []
     seen = set()
@@ -1448,11 +1621,13 @@ def export_a_punto(results, filename=A_PUNTO_FILE, min_score=A_PUNTO_MIN_SCORE):
 
 
 def export_unanalyzed_tickers(tickers, filename=FAILED_TICKERS_FILE):
-    values = list(dict.fromkeys(
-        str(ticker).strip() for ticker in tickers if str(ticker).strip()
-    ))
+    values = list(
+        dict.fromkeys(str(ticker).strip() for ticker in tickers if str(ticker).strip())
+    )
     output_path = output_file_path(filename)
-    output_path.write_text("\n".join(values) + ("\n" if values else ""), encoding="utf-8")
+    output_path.write_text(
+        "\n".join(values) + ("\n" if values else ""), encoding="utf-8"
+    )
     return output_path, len(values)
 
 
@@ -1461,10 +1636,17 @@ def export_tradingview_watchlist(results, filename):
     for row in results:
         signal = str(row.get("Signal", "")).strip().upper()
         heading = (
-            "Compra fuerte" if "COMPRA FUERTE" in signal else
-            "Compra" if "COMPRA" in signal else
-            "Esperar" if "ESPERA" in signal or "ESPERAR" in signal else
-            "Vender" if "VENTA" in signal or "VENDER" in signal else None
+            "Compra fuerte"
+            if "COMPRA FUERTE" in signal
+            else (
+                "Compra"
+                if "COMPRA" in signal
+                else (
+                    "Esperar"
+                    if "ESPERA" in signal or "ESPERAR" in signal
+                    else "Vender" if "VENTA" in signal or "VENDER" in signal else None
+                )
+            )
         )
         symbol = tradingview_symbol_for_result(row.get("Ticker", ""))
         if heading and symbol:
@@ -1473,7 +1655,9 @@ def export_tradingview_watchlist(results, filename):
     with path.open("w", encoding="utf-8", newline="") as file:
         for heading, symbols in groups.items():
             if symbols:
-                file.write("###" + heading + "," + ",".join(dict.fromkeys(symbols)) + "\n")
+                file.write(
+                    "###" + heading + "," + ",".join(dict.fromkeys(symbols)) + "\n"
+                )
     return path, sum(len(dict.fromkeys(items)) for items in groups.values())
 
 
@@ -1553,9 +1737,13 @@ class MainWindow(QMainWindow):
         self._chart_interval = "1d"
         self._chart_period_buttons = QButtonGroup(self.G_Resultados)
         self._chart_period_buttons.setExclusive(True)
-        for index, (label, interval) in enumerate((
-            ("Diarias", "1d"), ("Semanales", "1wk"), ("Mensuales", "1mo"),
-        )):
+        for index, (label, interval) in enumerate(
+            (
+                ("Diarias", "1d"),
+                ("Semanales", "1wk"),
+                ("Mensuales", "1mo"),
+            )
+        ):
             button = QPushButton(label, self.G_Resultados)
             button.setObjectName("ChartPeriodButton")
             button.setCheckable(True)
@@ -1604,13 +1792,27 @@ class MainWindow(QMainWindow):
         self.E_Fundamentales.setObjectName("E_Fundamentales")
         self._resize_fundamentals_table()
         self.E_Fundamentales.setColumnCount(13)
-        self.E_Fundamentales.setHorizontalHeaderLabels([
-            "Ticker", "Semáforo", "Empresa", "Sector", "Capitalización",
-            "P/E", "P/E futuro", "Precio/Libro", "ROE", "Margen neto",
-            "Deuda/Patrimonio", "Crec. ingresos", "Dividendo",
-        ])
+        self.E_Fundamentales.setHorizontalHeaderLabels(
+            [
+                "Ticker",
+                "Semáforo",
+                "Empresa",
+                "Sector",
+                "Capitalización",
+                "P/E",
+                "P/E futuro",
+                "Precio/Libro",
+                "ROE",
+                "Margen neto",
+                "Deuda/Patrimonio",
+                "Crec. ingresos",
+                "Dividendo",
+            ]
+        )
         self.E_Fundamentales.setSortingEnabled(True)
-        self.E_Fundamentales.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.E_Fundamentales.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
         self.E_Fundamentales.setAlternatingRowColors(True)
         self.E_Fundamentales.setShowGrid(False)
         self.E_Fundamentales.verticalHeader().setVisible(False)
@@ -1652,12 +1854,14 @@ class MainWindow(QMainWindow):
         self.signal_filter_group = QButtonGroup(self.G_Resultados)
         self.signal_filter_group.setExclusive(True)
         self.signal_filter_value = "todas"
-        for index, (label, value) in enumerate((
-            ("Todas", "todas"),
-            ("Comprar", "comprar"),
-            ("Vender", "vender"),
-            ("Esperar", "esperar"),
-        )):
+        for index, (label, value) in enumerate(
+            (
+                ("Todas", "todas"),
+                ("Comprar", "comprar"),
+                ("Vender", "vender"),
+                ("Esperar", "esperar"),
+            )
+        ):
             button = QPushButton(label, self.G_Resultados)
             button.setObjectName("SignalFilterButton")
             button.setCheckable(True)
@@ -1696,8 +1900,7 @@ class MainWindow(QMainWindow):
         self.update_market_progress_bars()
 
     def apply_visual_style(self):
-        self.setStyleSheet(
-            """
+        self.setStyleSheet("""
             QMainWindow, QWidget#centralwidget {
                 background-color: #f3f6f8;
                 color: #17212b;
@@ -1922,8 +2125,7 @@ class MainWindow(QMainWindow):
                 color: #2d3e4b;
                 font-weight: 600;
             }
-            """
-        )
+            """)
 
     def setup_options_menu(self):
         self.action_configurar_opciones = QAction("Configurar...", self)
@@ -1959,10 +2161,12 @@ class MainWindow(QMainWindow):
             saved_weeks, options["min_max_weeks"]
         )
         # Migra instalaciones existentes al umbral único de Score.
-        options["min_score_to_display"] = int(self.settings.value(
-            "min_score_to_display",
-            self.settings.value("email_min_score", options["min_score_to_display"]),
-        ))
+        options["min_score_to_display"] = int(
+            self.settings.value(
+                "min_score_to_display",
+                self.settings.value("email_min_score", options["min_score_to_display"]),
+            )
+        )
         options["email_results_to"] = self.settings.value(
             "email_results_to",
             options["email_results_to"],
@@ -2064,13 +2268,14 @@ class MainWindow(QMainWindow):
         self.set_table_headers(DEFAULT_RESULT_HEADERS)
         for result in self.cumulative_results:
             self._add_result_to_table(result)
-        if (hasattr(self, "E_Fundamentales")
-                and self._results_view == "fundamentals"):
+        if hasattr(self, "E_Fundamentales") and self._results_view == "fundamentals":
             self.refresh_fundamentals_table()
 
     def on_configure_options(self):
         dialog = OptionsDialog(self.app_options, self)
-        dialog.option_changed.connect(lambda options: self.apply_app_options(options, save=True))
+        dialog.option_changed.connect(
+            lambda options: self.apply_app_options(options, save=True)
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
@@ -2106,7 +2311,7 @@ class MainWindow(QMainWindow):
                 "PER": 90,
                 "ADX": 90,
                 "VWAP": 90,
-                "Vol Relativo":100,
+                "Vol Relativo": 100,
                 "Fecha": 129,
             }
 
@@ -2242,7 +2447,9 @@ class MainWindow(QMainWindow):
             return 0
         if now_seconds >= end_seconds:
             return 100
-        return round(((now_seconds - start_seconds) / (end_seconds - start_seconds)) * 100)
+        return round(
+            ((now_seconds - start_seconds) / (end_seconds - start_seconds)) * 100
+        )
 
     def _set_market_progress(self, widget_name, percent):
         progress_bar = getattr(self, widget_name, None)
@@ -2359,7 +2566,9 @@ class MainWindow(QMainWindow):
         if self.loop_source_type == "file":
             tickers = load_tickers(self.loop_source_path)
             if not tickers:
-                self.append_to_visor("Loop detenido: la lista no contiene tickers válidos.")
+                self.append_to_visor(
+                    "Loop detenido: la lista no contiene tickers válidos."
+                )
                 return []
             self.append_to_visor(f"Loop: recargando lista {self.loop_source_path}")
             return tickers
@@ -2367,15 +2576,21 @@ class MainWindow(QMainWindow):
         if self.loop_source_type == "files":
             tickers = self._load_list_tickers(self.loop_source_path, log_files=True)
             if not tickers:
-                self.append_to_visor("Loop detenido: las listas no contienen tickers válidos.")
+                self.append_to_visor(
+                    "Loop detenido: las listas no contienen tickers válidos."
+                )
                 return []
-            self.append_to_visor(f"Loop: recargando {len(self.loop_source_path)} listas")
+            self.append_to_visor(
+                f"Loop: recargando {len(self.loop_source_path)} listas"
+            )
             return tickers
 
         if self.loop_source_type == "folder":
             tickers = self._load_folder_tickers(self.loop_source_path)
             if not tickers:
-                self.append_to_visor("Loop detenido: la carpeta no contiene tickers válidos.")
+                self.append_to_visor(
+                    "Loop detenido: la carpeta no contiene tickers válidos."
+                )
                 return []
             self.append_to_visor(f"Loop: recargando carpeta {self.loop_source_path}")
             return tickers
@@ -2389,9 +2604,14 @@ class MainWindow(QMainWindow):
                 index = self.E_Resultados.indexAt(event.pos())
                 header = (
                     self.E_Resultados.horizontalHeaderItem(index.column())
-                    if index.isValid() else None
+                    if index.isValid()
+                    else None
                 )
-                item = self.E_Resultados.item(index.row(), index.column()) if index.isValid() else None
+                item = (
+                    self.E_Resultados.item(index.row(), index.column())
+                    if index.isValid()
+                    else None
+                )
                 ticker = (
                     item.text().strip()
                     if header and header.text().strip().lower() == "ticker" and item
@@ -2423,14 +2643,21 @@ class MainWindow(QMainWindow):
         if cache_key in self._company_info_cache:
             self._display_company_info(ticker, self._company_info_cache[cache_key])
             return
-        if any(thread.ticker == ticker and thread.interval == self._chart_interval and thread.isRunning()
-               for thread in self._company_info_threads):
+        if any(
+            thread.ticker == ticker
+            and thread.interval == self._chart_interval
+            and thread.isRunning()
+            for thread in self._company_info_threads
+        ):
             return
         thread = CompanyInfoThread(ticker, self._chart_interval)
         thread.info_ready.connect(self._on_company_info_ready)
         thread.finished.connect(
-            lambda worker=thread: self._company_info_threads.remove(worker)
-            if worker in self._company_info_threads else None
+            lambda worker=thread: (
+                self._company_info_threads.remove(worker)
+                if worker in self._company_info_threads
+                else None
+            )
         )
         self._company_info_threads.append(thread)
         thread.start()
@@ -2440,8 +2667,11 @@ class MainWindow(QMainWindow):
         self._company_info_cache[cache_key] = details
         if details.get("interval") == self._chart_interval:
             self._update_company_card(ticker, details)
-        if (details.get("interval") == self._chart_interval and self._ticker_hover
-                and self._ticker_hover[2] == ticker):
+        if (
+            details.get("interval") == self._chart_interval
+            and self._ticker_hover
+            and self._ticker_hover[2] == ticker
+        ):
             self._display_company_info(ticker, details)
 
     def toggle_graphs_view(self):
@@ -2490,7 +2720,10 @@ class MainWindow(QMainWindow):
         self._chart_interval = interval
         self._hide_company_info_popup()
         for button in self._chart_period_buttons.buttons():
-            button.setChecked(button.text() == {"1d": "Diarias", "1wk": "Semanales", "1mo": "Mensuales"}[interval])
+            button.setChecked(
+                button.text()
+                == {"1d": "Diarias", "1wk": "Semanales", "1mo": "Mensuales"}[interval]
+            )
         if self._results_view == "graphs":
             self.refresh_company_cards()
 
@@ -2527,15 +2760,20 @@ class MainWindow(QMainWindow):
         return "N/D"
 
     def _request_fundamental_data(self, ticker):
-        if (ticker in self._fundamental_info_cache
-                or ticker in self._fundamental_requested_tickers):
+        if (
+            ticker in self._fundamental_info_cache
+            or ticker in self._fundamental_requested_tickers
+        ):
             return
         self._fundamental_requested_tickers.add(ticker)
         self._fundamental_pending_tickers.append(ticker)
         self._start_fundamental_data_thread()
 
     def _start_fundamental_data_thread(self):
-        if self._fundamental_thread is not None or not self._fundamental_pending_tickers:
+        if (
+            self._fundamental_thread is not None
+            or not self._fundamental_pending_tickers
+        ):
             return
         tickers = self._fundamental_pending_tickers
         self._fundamental_pending_tickers = []
@@ -2570,7 +2808,8 @@ class MainWindow(QMainWindow):
         table.setRowCount(0)
         results = sorted(
             (
-                result for result in self.cumulative_results
+                result
+                for result in self.cumulative_results
                 if int(result.get("Score", 0)) > MIN_SCORE_TO_DISPLAY
             ),
             key=lambda result: int(result.get("Score", 0)),
@@ -2620,9 +2859,15 @@ class MainWindow(QMainWindow):
             table.setCellWidget(row, 1, indicator)
 
             for column, (key, kind) in enumerate(fields, start=2):
-                value = metrics.get(key) if metrics and not metrics.get("error") else None
+                value = (
+                    metrics.get(key) if metrics and not metrics.get("error") else None
+                )
                 if kind == "market_cap":
-                    value = (value, metrics.get("currency") or "") if value is not None else None
+                    value = (
+                        (value, metrics.get("currency") or "")
+                        if value is not None
+                        else None
+                    )
                 item = QTableWidgetItem(self._format_fundamental_value(value, kind))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 table.setItem(row, column, item)
@@ -2678,7 +2923,9 @@ class MainWindow(QMainWindow):
             layout.setContentsMargins(5, 4, 5, 4)
             cache_key = (ticker, self._chart_interval)
             details = self._company_info_cache.get(cache_key)
-            chart = MiniPriceChart(details.get("history", []) if details else [], ticker, card)
+            chart = MiniPriceChart(
+                details.get("history", []) if details else [], ticker, card
+            )
             chart.interval = self._chart_interval
             chart.double_clicked.connect(self.open_ticker_chart)
             layout.addWidget(chart)
@@ -2697,14 +2944,19 @@ class MainWindow(QMainWindow):
             self._company_cards_layout.addWidget(card, index // 3, index % 3)
 
             if cache_key not in self._company_info_cache and not any(
-                thread.ticker == ticker and thread.interval == self._chart_interval and thread.isRunning()
+                thread.ticker == ticker
+                and thread.interval == self._chart_interval
+                and thread.isRunning()
                 for thread in self._company_info_threads
             ):
                 thread = CompanyInfoThread(ticker, self._chart_interval)
                 thread.info_ready.connect(self._on_company_info_ready)
                 thread.finished.connect(
-                    lambda worker=thread: self._company_info_threads.remove(worker)
-                    if worker in self._company_info_threads else None
+                    lambda worker=thread: (
+                        self._company_info_threads.remove(worker)
+                        if worker in self._company_info_threads
+                        else None
+                    )
                 )
                 self._company_info_threads.append(thread)
                 thread.start()
@@ -2755,7 +3007,9 @@ class MainWindow(QMainWindow):
         chart.interval = details.get("interval", self._chart_interval)
         layout.addWidget(chart)
         popup.adjustSize()
-        popup.move(self.E_Resultados.viewport().mapToGlobal(rect.bottomLeft()) + QPoint(0, 4))
+        popup.move(
+            self.E_Resultados.viewport().mapToGlobal(rect.bottomLeft()) + QPoint(0, 4)
+        )
         popup.show()
         self._company_info_popup = popup
 
@@ -2803,15 +3057,29 @@ class MainWindow(QMainWindow):
 
     def start_selected_analysis(self, mode):
         if self.analysis_thread and self.analysis_thread.isRunning():
-            QMessageBox.warning(self, "Proceso en curso", "Ya hay un análisis en curso. Cancela antes de iniciar otro.")
+            QMessageBox.warning(
+                self,
+                "Proceso en curso",
+                "Ya hay un análisis en curso. Cancela antes de iniciar otro.",
+            )
             return
         tickers = list(self.current_tickers) or self.parse_tickers_from_model()
         if not tickers:
-            QMessageBox.warning(self, "Sin tickers", "Selecciona una lista o introduce tickers antes de analizar.")
+            QMessageBox.warning(
+                self,
+                "Sin tickers",
+                "Selecciona una lista o introduce tickers antes de analizar.",
+            )
             return
         self.current_tickers = tickers
         self.analysis_mode = mode
-        self.G_Analisis.setTitle({"high": "Grandes Subidas", "low": "Grandes Bajadas", "normal": "Empresas Analizadas"}[mode])
+        self.G_Analisis.setTitle(
+            {
+                "high": "Grandes Subidas",
+                "low": "Grandes Bajadas",
+                "normal": "Empresas Analizadas",
+            }[mode]
+        )
         self.start_analysis(tickers, clear_results=False)
 
     def get_selected_tracker(self):
@@ -2885,7 +3153,9 @@ class MainWindow(QMainWindow):
 
         tickers = self.parse_tickers_from_model()
         if not tickers:
-            QMessageBox.warning(self, "Sin tickers", "No hay tickers en E_Ticker para analizar.")
+            QMessageBox.warning(
+                self, "Sin tickers", "No hay tickers en E_Ticker para analizar."
+            )
             return
 
         self.append_to_visor(f"Iniciando análisis para {len(tickers)} tickers...")
@@ -3004,8 +3274,10 @@ class MainWindow(QMainWindow):
             self.refresh_fundamentals_table()
 
     def _add_result_to_table(self, result):
-        if (self.analysis_mode == "normal"
-                and int(result.get("Score", 0)) <= MIN_SCORE_TO_DISPLAY):
+        if (
+            self.analysis_mode == "normal"
+            and int(result.get("Score", 0)) <= MIN_SCORE_TO_DISPLAY
+        ):
             return
 
         if self.E_Resultados.columnCount() == 0:
@@ -3016,16 +3288,32 @@ class MainWindow(QMainWindow):
         # siempre cada celda por el nombre del encabezado evita desplazar
         # los valores cuando cambia el orden o el contenido del diccionario.
         columns = [
-            self.E_Resultados.horizontalHeaderItem(col).text()
-            if self.E_Resultados.horizontalHeaderItem(col) else ""
+            (
+                self.E_Resultados.horizontalHeaderItem(col).text()
+                if self.E_Resultados.horizontalHeaderItem(col)
+                else ""
+            )
             for col in range(self.E_Resultados.columnCount())
         ]
 
         self.E_Resultados.setSortingEnabled(False)
         row_idx = self.E_Resultados.rowCount()
         self.E_Resultados.insertRow(row_idx)
-        numeric_columns = {"Precio", "Score", "RSI", "RSI Vol.", "Momentum", "MACD",
-                           "PER", "ADX", "VWMA", "Riesgo %", "Beta", "Dif. %", "Vol Relativo"}
+        numeric_columns = {
+            "Precio",
+            "Score",
+            "RSI",
+            "RSI Vol.",
+            "Momentum",
+            "MACD",
+            "PER",
+            "ADX",
+            "VWMA",
+            "Riesgo %",
+            "Beta",
+            "Dif. %",
+            "Vol Relativo",
+        }
         for col_idx, header in enumerate(columns):
             value = result.get(header, "")
             display_value = str(value)
@@ -3039,11 +3327,15 @@ class MainWindow(QMainWindow):
             self.E_Resultados.setItem(row_idx, col_idx, item)
         self.E_Resultados.setSortingEnabled(True)
         if "Score" in columns:
-            self.E_Resultados.sortItems(columns.index("Score"), Qt.SortOrder.DescendingOrder)
+            self.E_Resultados.sortItems(
+                columns.index("Score"), Qt.SortOrder.DescendingOrder
+            )
         self.apply_signal_filter()
 
     def apply_signal_filter(self, *_args):
-        if not hasattr(self, "signal_filter_value") or not hasattr(self, "E_Resultados"):
+        if not hasattr(self, "signal_filter_value") or not hasattr(
+            self, "E_Resultados"
+        ):
             return
         selected = self.signal_filter_value
         signal_by_ticker = {
@@ -3054,15 +3346,21 @@ class MainWindow(QMainWindow):
             if table is None:
                 continue
             signal_col = next(
-                (col for col in range(table.columnCount())
-                 if (header := table.horizontalHeaderItem(col))
-                 and header.text().strip().lower() in {"signal", "señal"}),
+                (
+                    col
+                    for col in range(table.columnCount())
+                    if (header := table.horizontalHeaderItem(col))
+                    and header.text().strip().lower() in {"signal", "señal"}
+                ),
                 None,
             )
             ticker_col = next(
-                (col for col in range(table.columnCount())
-                 if (header := table.horizontalHeaderItem(col))
-                 and header.text().strip().lower() == "ticker"),
+                (
+                    col
+                    for col in range(table.columnCount())
+                    if (header := table.horizontalHeaderItem(col))
+                    and header.text().strip().lower() == "ticker"
+                ),
                 None,
             )
             for row in range(table.rowCount()):
@@ -3070,8 +3368,14 @@ class MainWindow(QMainWindow):
                 if item:
                     signal = item.text().strip().upper()
                 else:
-                    ticker_item = table.item(row, ticker_col) if ticker_col is not None else None
-                    signal = signal_by_ticker.get(ticker_item.text().strip(), "") if ticker_item else ""
+                    ticker_item = (
+                        table.item(row, ticker_col) if ticker_col is not None else None
+                    )
+                    signal = (
+                        signal_by_ticker.get(ticker_item.text().strip(), "")
+                        if ticker_item
+                        else ""
+                    )
                 matches = (
                     selected == "todas"
                     or (selected == "comprar" and "COMPRA" in signal)
@@ -3127,7 +3431,9 @@ class MainWindow(QMainWindow):
                 item.setForeground(QBrush(QColor("#8a2f2f")))
 
     def on_analysis_finished(self, results):
-        was_loop_cycle = bool(self.analysis_replace_results and self.C_Tiempo.isChecked())
+        was_loop_cycle = bool(
+            self.analysis_replace_results and self.C_Tiempo.isChecked()
+        )
         if self.analysis_mode == "high":
             results = [row for row in results if row.get("Máximo semanas") == "SI"]
         elif self.analysis_mode == "low":
@@ -3153,8 +3459,7 @@ class MainWindow(QMainWindow):
             self.append_to_visor(f"Error creando {FAILED_TICKERS_FILE}: {exc}")
 
         result_keys = {
-            (row.get("Ticker"), row.get("Fecha"))
-            for row in self.cumulative_results
+            (row.get("Ticker"), row.get("Fecha")) for row in self.cumulative_results
         }
         for row in results:
             key = (row.get("Ticker"), row.get("Fecha"))
@@ -3190,8 +3495,12 @@ class MainWindow(QMainWindow):
         if was_loop_cycle:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             try:
-                path, count = export_tradingview_watchlist(sorted_results, f"Loop_{stamp}.txt")
-                self.append_to_visor(f"Lista TradingView del loop: {count} valores -> {path}")
+                path, count = export_tradingview_watchlist(
+                    sorted_results, f"Loop_{stamp}.txt"
+                )
+                self.append_to_visor(
+                    f"Lista TradingView del loop: {count} valores -> {path}"
+                )
             except (OSError, TypeError, ValueError) as exc:
                 self.append_to_visor(f"Error creando lista TradingView del loop: {exc}")
 
@@ -3201,7 +3510,9 @@ class MainWindow(QMainWindow):
             )
 
         high_score_results = [
-            row for row in sorted_results if int(row.get("Score", 0)) > MIN_SCORE_TO_DISPLAY
+            row
+            for row in sorted_results
+            if int(row.get("Score", 0)) > MIN_SCORE_TO_DISPLAY
         ]
         try:
             email_sent, email_message = send_high_score_email(high_score_results)
@@ -3251,11 +3562,23 @@ class MainWindow(QMainWindow):
             tv = tradingview_symbol_for_result(ticker)
             normalized_signal = signal.strip().upper()
             heading = (
-                "Compra fuerte" if "COMPRA FUERTE" in normalized_signal else
-                "Compra" if "COMPRA" in normalized_signal else
-                "Esperar" if "ESPERA" in normalized_signal or "ESPERAR" in normalized_signal else
-                "Vender" if "VENTA" in normalized_signal or "VENDER" in normalized_signal else
-                None
+                "Compra fuerte"
+                if "COMPRA FUERTE" in normalized_signal
+                else (
+                    "Compra"
+                    if "COMPRA" in normalized_signal
+                    else (
+                        "Esperar"
+                        if "ESPERA" in normalized_signal
+                        or "ESPERAR" in normalized_signal
+                        else (
+                            "Vender"
+                            if "VENTA" in normalized_signal
+                            or "VENDER" in normalized_signal
+                            else None
+                        )
+                    )
+                )
             )
             if heading:
                 groups[heading].append(tv)
@@ -3264,7 +3587,9 @@ class MainWindow(QMainWindow):
                 for heading, items in groups.items():
                     if items:
                         file.write("###" + heading + "," + ",".join(items) + "\n")
-            self.append_to_visor(f"Lista TradingView exportada ({len(visible_results)} valores visibles): {tv_file}")
+            self.append_to_visor(
+                f"Lista TradingView exportada ({len(visible_results)} valores visibles): {tv_file}"
+            )
         except (OSError, TypeError, ValueError) as exc:
             self.append_to_visor(f"Error exportando lista .txt: {exc}")
 
@@ -3332,7 +3657,9 @@ class MainWindow(QMainWindow):
         self.start_analysis(tickers, replace_results=True)
 
     def on_b_carpeta(self):
-        folder_path = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de listas")
+        folder_path = QFileDialog.getExistingDirectory(
+            self, "Seleccionar carpeta de listas"
+        )
         if not folder_path:
             return
 

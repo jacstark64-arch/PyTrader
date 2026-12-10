@@ -2,6 +2,7 @@ build/
 dist/
 node_modules/
 tests/__pycache__/
+.pytest_cache/
 4844321.png
 lupa-diagrama-negocios.png
 Graficos.py

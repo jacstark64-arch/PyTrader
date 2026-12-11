@@ -109,6 +109,7 @@ RESULTS_DIR = APP_DIR / "resultados"
 # Conserva la notacion original MERCADO:TICKER para poder reconstruir
 # las listas de salida exactamente en el formato de TradingView.
 ORIGINAL_TICKER_MAP = {}
+YAHOO_EXCHANGE_BY_TICKER = {}
 A_PUNTO_FILE = "Mi_Screener.txt"
 A_PUNTO_MIN_SCORE = 70
 FAILED_TICKERS_FILE = "No_Analizados.txt"
@@ -371,6 +372,16 @@ TV_SUFFIX_EXCHANGE_MAP = {
     ".VI": "VIE",
 }
 
+TV_YAHOO_EXCHANGE_MAP = {
+    "NMS": "NASDAQ",
+    "NGM": "NASDAQ",
+    "NCM": "NASDAQ",
+    "NYQ": "NYSE",
+    "ASE": "AMEX",
+    "PCX": "AMEX",
+    "PNK": "OTC",
+}
+
 
 def build_tradingview_symbol(ticker):
     """
@@ -399,7 +410,12 @@ def tradingview_symbol_for_result(ticker):
     """Construye el símbolo TV usando la notación de entrada si sigue disponible."""
     normalized = str(ticker).strip().upper()
     original = ORIGINAL_TICKER_MAP.get(normalized)
-    return build_tradingview_symbol(original or normalized)
+    symbol = build_tradingview_symbol(original or normalized)
+    if ":" not in symbol and symbol:
+        exchange = TV_YAHOO_EXCHANGE_MAP.get(YAHOO_EXCHANGE_BY_TICKER.get(normalized))
+        if exchange:
+            return f"{exchange}:{symbol}"
+    return symbol
 
 
 def normalize_ticker(ticker):
@@ -449,8 +465,11 @@ def normalize_ticker(ticker):
 
 def get_trailing_eps(ticker):
     try:
-        ticker_obj = yf.Ticker(normalize_ticker(ticker))
+        normalized = normalize_ticker(ticker)
+        ticker_obj = yf.Ticker(normalized)
         info = getattr(ticker_obj, "info", None) or {}
+        if info.get("exchange"):
+            YAHOO_EXCHANGE_BY_TICKER[normalized] = info["exchange"]
         if (
             info.get("currency")
             and info.get("financialCurrency")
@@ -1410,7 +1429,12 @@ class FundamentalDataThread(QThread):
                     key: info.get(key)
                     for key in (
                         "longName",
+                        "shortName",
+                        "fullExchangeName",
+                        "exchange",
                         "sector",
+                        "industry",
+                        "longBusinessSummary",
                         "marketCap",
                         "currency",
                         "trailingPE",
@@ -1631,34 +1655,30 @@ def export_unanalyzed_tickers(tickers, filename=FAILED_TICKERS_FILE):
     return output_path, len(values)
 
 
-def export_tradingview_watchlist(results, filename):
-    groups = {"Compra fuerte": [], "Compra": [], "Esperar": [], "Vender": []}
+def export_tradingview_watchlist(results, filename, *, buys_only=False):
+    symbols = {}
+    skipped = {}
     for row in results:
-        signal = str(row.get("Signal", "")).strip().upper()
-        heading = (
-            "Compra fuerte"
-            if "COMPRA FUERTE" in signal
-            else (
-                "Compra"
-                if "COMPRA" in signal
-                else (
-                    "Esperar"
-                    if "ESPERA" in signal or "ESPERAR" in signal
-                    else "Vender" if "VENTA" in signal or "VENDER" in signal else None
-                )
-            )
-        )
-        symbol = tradingview_symbol_for_result(row.get("Ticker", ""))
-        if heading and symbol:
-            groups[heading].append(symbol)
+        if buys_only and str(row.get("Signal", "")).strip().upper() not in {
+            "COMPRA",
+            "COMPRA FUERTE",
+            "COMPRA TEMPRANA",
+        }:
+            continue
+        ticker = str(row.get("Ticker") or "").strip()
+        if not ticker:
+            continue
+        symbol = tradingview_symbol_for_result(ticker)
+        exchange, _, code = symbol.partition(":")
+        if exchange and code:
+            symbols[symbol] = None
+        else:
+            skipped[ticker] = None
+    if not symbols:
+        return None, 0, list(skipped)
     path = output_file_path(filename)
-    with path.open("w", encoding="utf-8", newline="") as file:
-        for heading, symbols in groups.items():
-            if symbols:
-                file.write(
-                    "###" + heading + "," + ",".join(dict.fromkeys(symbols)) + "\n"
-                )
-    return path, sum(len(dict.fromkeys(items)) for items in groups.values())
+    path.write_text(",".join(symbols), encoding="utf-8")
+    return path, len(symbols), list(skipped)
 
 
 def output_file_path(filename):
@@ -1788,6 +1808,23 @@ class MainWindow(QMainWindow):
         self.E_Resultados.verticalHeader().setDefaultSectionSize(30)
         self.E_Resultados.viewport().setMouseTracking(True)
         self.E_Resultados.viewport().installEventFilter(self)
+        self._analysis_panel = QWidget(self.G_Resultados)
+        self._analysis_panel.setGeometry(10, 65, 1271, 640)
+        analysis_layout = QVBoxLayout(self._analysis_panel)
+        analysis_layout.setContentsMargins(0, 0, 0, 0)
+        self._company_summary = QLabel(self._analysis_panel)
+        self._company_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self._company_summary.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self._company_summary.setWordWrap(True)
+        self._company_summary.setStyleSheet(
+            "background: #ffffff; border: 1px solid #d9e2e9; "
+            "border-radius: 6px; padding: 8px 12px;"
+        )
+        self._company_summary.hide()
+        analysis_layout.addWidget(self._company_summary)
+        analysis_layout.addWidget(self.E_Resultados, 1)
         self.E_Fundamentales = QTableWidget(self.G_Resultados)
         self.E_Fundamentales.setObjectName("E_Fundamentales")
         self._resize_fundamentals_table()
@@ -1871,7 +1908,6 @@ class MainWindow(QMainWindow):
                 lambda checked, selected=value: self.set_signal_filter(selected)
             )
             self.signal_filter_group.addButton(button)
-        self.E_Resultados.setGeometry(10, 65, 1271, 640)
         self.E_Lista.setAlternatingRowColors(True)
         self.E_Visor.setAlternatingRowColors(True)
 
@@ -1888,8 +1924,8 @@ class MainWindow(QMainWindow):
         self._suppress_e_tiempo_edit_signal = False
         self.cumulative_results = []
         self.analysis_clear_results = False
-        self.analysis_replace_results = False
-        self.analysis_show_current_results = False
+        self.analysis_is_loop_cycle = False
+        self.single_ticker_analysis = False
         self.analysis_mode = "normal"
         self._loop_market_close_handled = False
         self.lcd_Reloj.setDigitCount(8)
@@ -2692,7 +2728,7 @@ class MainWindow(QMainWindow):
         self.B_Fundamentales.setText(
             "Análisis" if view == "fundamentals" else "Fundamentales"
         )
-        self.E_Resultados.setVisible(view == "analysis")
+        self._analysis_panel.setVisible(view == "analysis")
         self._resize_fundamentals_table()
         self.E_Fundamentales.setVisible(view == "fundamentals")
         self._company_cards_scroll.setVisible(view == "graphs")
@@ -2794,6 +2830,35 @@ class MainWindow(QMainWindow):
             )
         if self._results_view == "fundamentals":
             self.refresh_fundamentals_table()
+        if (
+            self.single_ticker_analysis
+            and self.current_tickers == [ticker]
+            and not self._company_summary.isHidden()
+        ):
+            self._show_analysis_company(ticker, metrics)
+
+    def _show_analysis_company(self, ticker, metrics):
+        if metrics is None:
+            self._company_summary.setText(f"{ticker} · Cargando ficha de empresa…")
+        else:
+            name = metrics.get("longName") or metrics.get("shortName")
+            heading = f"{name} ({ticker})" if name else ticker
+            sector = metrics.get("sector") or "No disponible"
+            industry = metrics.get("industry") or "No disponible"
+            market = (
+                metrics.get("fullExchangeName")
+                or metrics.get("exchange")
+                or "No disponible"
+            )
+            description = " ".join((metrics.get("longBusinessSummary") or "").split())
+            if len(description) > 320:
+                description = description[:320].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+            self._company_summary.setText(
+                f"{heading}\nSector: {sector}    ·    Industria: {industry}"
+                f"    ·    Mercado: {market}\n"
+                f"{description or 'Descripción de la actividad no disponible.'}"
+            )
+        self._company_summary.show()
 
     def _on_fundamental_data_thread_finished(self, worker):
         if self._fundamental_thread is worker:
@@ -2810,7 +2875,8 @@ class MainWindow(QMainWindow):
             (
                 result
                 for result in self.cumulative_results
-                if int(result.get("Score", 0)) > MIN_SCORE_TO_DISPLAY
+                if self.single_ticker_analysis
+                or int(result.get("Score", 0)) > MIN_SCORE_TO_DISPLAY
             ),
             key=lambda result: int(result.get("Score", 0)),
             reverse=True,
@@ -2887,6 +2953,9 @@ class MainWindow(QMainWindow):
         signal_filter = getattr(self, "signal_filter_value", "todas")
         results = []
         for result in self.cumulative_results:
+            if self.single_ticker_analysis:
+                results.append(result)
+                continue
             if int(result.get("Score", 0)) <= MIN_SCORE_TO_DISPLAY:
                 continue
             signal = str(result.get("Signal", "")).upper()
@@ -3063,7 +3132,8 @@ class MainWindow(QMainWindow):
                 "Ya hay un análisis en curso. Cancela antes de iniciar otro.",
             )
             return
-        tickers = list(self.current_tickers) or self.parse_tickers_from_model()
+        input_tickers = self.parse_tickers_from_model()
+        tickers = input_tickers or list(self.current_tickers)
         if not tickers:
             QMessageBox.warning(
                 self,
@@ -3080,7 +3150,10 @@ class MainWindow(QMainWindow):
                 "normal": "Empresas Analizadas",
             }[mode]
         )
-        self.start_analysis(tickers, clear_results=False)
+        self.start_analysis(
+            tickers,
+            single_ticker=len(tickers) == 1 and not self.loop_source_type,
+        )
 
     def get_selected_tracker(self):
         if self._ticker_is_model:
@@ -3160,26 +3233,39 @@ class MainWindow(QMainWindow):
 
         self.append_to_visor(f"Iniciando análisis para {len(tickers)} tickers...")
         self.clear_ticker_input()
+        self.analysis_mode = "normal"
+        self.G_Analisis.setTitle("Empresas Analizadas")
         self.start_analysis(
             tickers,
-            clear_results=False,
-            show_current_results=len(tickers) == 1,
+            single_ticker=len(tickers) == 1,
         )
 
     def start_analysis(
         self,
         tickers,
         clear_results=False,
-        replace_results=False,
-        show_current_results=False,
+        loop_cycle=False,
+        single_ticker=False,
     ):
         self._stop_loop_timer()
         self.current_tickers = list(tickers)
         self.analysis_clear_results = clear_results
-        self.analysis_replace_results = replace_results
-        self.analysis_show_current_results = show_current_results
+        self.analysis_is_loop_cycle = loop_cycle
+        self.single_ticker_analysis = single_ticker
         self.cumulative_results = []
         self.set_table_headers([])
+        self._company_summary.hide()
+        for button in self.signal_filter_group.buttons():
+            button.setEnabled(not single_ticker)
+        if single_ticker:
+            self.set_results_view("analysis")
+            ticker = self.current_tickers[0]
+            metrics = self._fundamental_info_cache.get(ticker)
+            if metrics and metrics.get("error"):
+                del self._fundamental_info_cache[ticker]
+                metrics = None
+            self._show_analysis_company(ticker, metrics)
+            self._request_fundamental_data(ticker)
         if self._results_view == "fundamentals":
             self.refresh_fundamentals_table()
         elif self._results_view == "graphs":
@@ -3262,9 +3348,7 @@ class MainWindow(QMainWindow):
         self._open_chart_dialogs.append(dialog)
 
     def on_analysis_result(self, result):
-        if self.analysis_mode == "high" and result.get("Máximo semanas") != "SI":
-            return
-        if self.analysis_mode == "low" and result.get("Mínimo semanas") != "SI":
+        if not self._matches_analysis_mode(result):
             return
         self.cumulative_results.append(result)
         self._add_result_to_table(result)
@@ -3273,9 +3357,18 @@ class MainWindow(QMainWindow):
         elif self._results_view == "fundamentals":
             self.refresh_fundamentals_table()
 
+    def _matches_analysis_mode(self, result):
+        return (
+            self.single_ticker_analysis
+            or self.analysis_mode == "normal"
+            or (self.analysis_mode == "high" and result.get("Máximo semanas") == "SI")
+            or (self.analysis_mode == "low" and result.get("Mínimo semanas") == "SI")
+        )
+
     def _add_result_to_table(self, result):
         if (
-            self.analysis_mode == "normal"
+            not self.single_ticker_analysis
+            and self.analysis_mode == "normal"
             and int(result.get("Score", 0)) <= MIN_SCORE_TO_DISPLAY
         ):
             return
@@ -3337,7 +3430,7 @@ class MainWindow(QMainWindow):
             self, "E_Resultados"
         ):
             return
-        selected = self.signal_filter_value
+        selected = "todas" if self.single_ticker_analysis else self.signal_filter_value
         signal_by_ticker = {
             str(result.get("Ticker", "")).strip(): str(result.get("Signal", "")).upper()
             for result in self.cumulative_results
@@ -3431,13 +3524,8 @@ class MainWindow(QMainWindow):
                 item.setForeground(QBrush(QColor("#8a2f2f")))
 
     def on_analysis_finished(self, results):
-        was_loop_cycle = bool(
-            self.analysis_replace_results and self.C_Tiempo.isChecked()
-        )
-        if self.analysis_mode == "high":
-            results = [row for row in results if row.get("Máximo semanas") == "SI"]
-        elif self.analysis_mode == "low":
-            results = [row for row in results if row.get("Mínimo semanas") == "SI"]
+        was_loop_cycle = self.analysis_is_loop_cycle and self.C_Tiempo.isChecked()
+        results = [row for row in results if self._matches_analysis_mode(row)]
         self.append_to_visor("Análisis finalizado.")
         self.B_Lista.setEnabled(True)
         self.B_Carpeta.setEnabled(True)
@@ -3446,8 +3534,7 @@ class MainWindow(QMainWindow):
         self.B_Reiniciar.setEnabled(bool(self.current_tickers))
         self._schedule_next_timed_analysis()
 
-        self.analysis_replace_results = False
-        self.analysis_show_current_results = False
+        self.analysis_is_loop_cycle = False
 
         try:
             failed_tickers = getattr(self.analysis_thread, "failed_tickers", [])
@@ -3469,11 +3556,11 @@ class MainWindow(QMainWindow):
                 result_keys.add(key)
 
         if not results and not self.cumulative_results:
-            if self.analysis_mode == "high":
+            if not self.single_ticker_analysis and self.analysis_mode == "high":
                 self.append_to_visor(
                     f"No se encontraron empresas en máximos de las últimas {MIN_MAX_WEEKS} semanas."
                 )
-            elif self.analysis_mode == "low":
+            elif not self.single_ticker_analysis and self.analysis_mode == "low":
                 self.append_to_visor(
                     f"No se encontraron empresas en mínimos de las últimas {MIN_MAX_WEEKS} semanas."
                 )
@@ -3495,12 +3582,17 @@ class MainWindow(QMainWindow):
         if was_loop_cycle:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             try:
-                path, count = export_tradingview_watchlist(
-                    sorted_results, f"Loop_{stamp}.txt"
+                path, count, skipped = export_tradingview_watchlist(
+                    sorted_results, f"Loop_{stamp}.txt", buys_only=True
                 )
-                self.append_to_visor(
-                    f"Lista TradingView del loop: {count} valores -> {path}"
-                )
+                if path:
+                    self.append_to_visor(
+                        f"Lista TradingView del loop: {count} compras -> {path}"
+                    )
+                else:
+                    self.append_to_visor("Loop: no hay compras exportables a TradingView.")
+                if skipped:
+                    self.append_to_visor(f"Sin bolsa identificada: {', '.join(skipped)}")
             except (OSError, TypeError, ValueError) as exc:
                 self.append_to_visor(f"Error creando lista TradingView del loop: {exc}")
 
@@ -3552,44 +3644,22 @@ class MainWindow(QMainWindow):
             ticker = ticker_item.text().strip() if ticker_item else ""
             signal = signal_item.text().strip() if signal_item else ""
             if ticker and signal:
-                visible_results.append((ticker, signal))
+                visible_results.append({"Ticker": ticker, "Signal": signal})
         if not visible_results:
             self.append_to_visor("No hay resultados visibles para exportar.")
             return
-        tv_file = output_file_path("Mi_Screener.txt")
-        groups = {"Compra fuerte": [], "Compra": [], "Esperar": [], "Vender": []}
-        for ticker, signal in visible_results:
-            tv = tradingview_symbol_for_result(ticker)
-            normalized_signal = signal.strip().upper()
-            heading = (
-                "Compra fuerte"
-                if "COMPRA FUERTE" in normalized_signal
-                else (
-                    "Compra"
-                    if "COMPRA" in normalized_signal
-                    else (
-                        "Esperar"
-                        if "ESPERA" in normalized_signal
-                        or "ESPERAR" in normalized_signal
-                        else (
-                            "Vender"
-                            if "VENTA" in normalized_signal
-                            or "VENDER" in normalized_signal
-                            else None
-                        )
-                    )
-                )
-            )
-            if heading:
-                groups[heading].append(tv)
         try:
-            with open(tv_file, "w", encoding="utf-8") as file:
-                for heading, items in groups.items():
-                    if items:
-                        file.write("###" + heading + "," + ",".join(items) + "\n")
-            self.append_to_visor(
-                f"Lista TradingView exportada ({len(visible_results)} valores visibles): {tv_file}"
+            tv_file, count, skipped = export_tradingview_watchlist(
+                visible_results, "Mi_Screener.txt"
             )
+            if tv_file:
+                self.append_to_visor(
+                    f"Lista TradingView exportada ({count} valores visibles): {tv_file}"
+                )
+            else:
+                self.append_to_visor("No hay símbolos exportables a TradingView.")
+            if skipped:
+                self.append_to_visor(f"Sin bolsa identificada: {', '.join(skipped)}")
         except (OSError, TypeError, ValueError) as exc:
             self.append_to_visor(f"Error exportando lista .txt: {exc}")
 
@@ -3654,7 +3724,7 @@ class MainWindow(QMainWindow):
             return
 
         self.current_tickers = tickers
-        self.start_analysis(tickers, replace_results=True)
+        self.start_analysis(tickers, loop_cycle=True)
 
     def on_b_carpeta(self):
         folder_path = QFileDialog.getExistingDirectory(
@@ -3693,6 +3763,7 @@ class MainWindow(QMainWindow):
     def on_b_clear_results(self):
         self.cumulative_results = []
         self.set_table_headers([])
+        self._company_summary.hide()
         self.append_to_visor("Ventana de resultados borrada.")
 
     def on_b_cancelar(self):
@@ -3709,7 +3780,11 @@ class MainWindow(QMainWindow):
 
         tickers = list(self.current_tickers)
         self.append_to_visor("Reiniciando análisis desde el principio...")
-        self.start_analysis(tickers, clear_results=True, replace_results=True)
+        self.start_analysis(
+            tickers,
+            clear_results=True,
+            single_ticker=self.single_ticker_analysis,
+        )
 
 
 if __name__ == "__main__":

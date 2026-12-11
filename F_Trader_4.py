@@ -1,17 +1,25 @@
+"""Interfaz de Mi Screener y motor de análisis de cotizaciones."""
+
 # ***********************************************************
 #
 #            11/12/2026
 #            Mi Screener V8.03
 #
 # ***********************************************************
-import sys
-import time
+import contextlib
+import io
 import os
 import smtplib
+import sys
+import time
 from datetime import datetime, time as dt_time
 from email.message import EmailMessage
+from pathlib import Path
+from urllib.parse import quote
+
 from PyQt6 import uic
 from PyQt6.QtCore import (  # pylint: disable=no-name-in-module
+    QObject,
     Qt,
     QEvent,
     QUrl,
@@ -30,6 +38,8 @@ from PyQt6.QtGui import (  # pylint: disable=no-name-in-module
     QColor,
     QDesktopServices,
     QIcon,
+    QKeyEvent,
+    QMouseEvent,
     QTextCursor,
     QPainter,
     QPen,
@@ -41,6 +51,10 @@ from PyQt6.QtWidgets import (  # pylint: disable=no-name-in-module
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QGroupBox,
+    QLCDNumber,
+    QListView,
+    QMenu,
     QButtonGroup,
     QPushButton,
     QTableWidget,
@@ -58,28 +72,20 @@ from PyQt6.QtWidgets import (  # pylint: disable=no-name-in-module
     QDoubleSpinBox,
     QCheckBox,
     QLineEdit,
-    QTimeEdit,
     QWidget,
     QLabel,
     QFrame,
     QScrollArea,
 )
 
+try:
+    from PyQt6.QtWebEngineWidgets import QWebEngineView  # pyright: ignore[reportMissingImports]
+except ImportError:
+    QWebEngineView = None
+
 import numpy as np
 import pandas as pd
 import yfinance as yf
-import io
-import contextlib
-from pathlib import Path
-from urllib.parse import quote
-
-try:
-    from PyQt6.QtWebEngineWidgets import QWebEngineView
-
-    HAS_WEBENGINE = True
-except ImportError:
-    QWebEngineView = None
-    HAS_WEBENGINE = False
 
 # =========================================================
 # CONFIGURACIÓN
@@ -115,6 +121,7 @@ FAILED_TICKERS_FILE = "No_Analizados.txt"
 
 
 def load_env_file(path: Path) -> None:
+    """Carga valores locales sin sobrescribir las variables del entorno."""
     if not path.exists():
         return
 
@@ -134,9 +141,11 @@ load_env_file(APP_DIR / ".env")
 
 
 def resource_path(filename: str) -> Path:
+    """Localiza un recurso tanto desde el código fuente como desde el ejecutable."""
+    bundle_dir = APP_DIR
     if getattr(sys, "frozen", False):
-        return Path(sys._MEIPASS) / filename  # pylint: disable=protected-access
-    return APP_DIR / filename
+        bundle_dir = getattr(sys, "_MEIPASS", APP_DIR)
+    return Path(bundle_dir) / filename
 
 
 UI_FILE = resource_path("F_Trader_4.ui")
@@ -242,6 +251,7 @@ CONFIG_KEYS = {
 
 
 def apply_runtime_config(values):
+    """Aplica únicamente las claves de configuración admitidas."""
     for key, value in values.items():
         if key in CONFIG_KEYS:
             globals()[key] = value
@@ -258,7 +268,7 @@ def download_data_safe(ticker, period="1y", interval="1d", max_retries=3):
     if not ticker:
         return None, "Ticker no valido."
 
-    def try_download(sym):
+    def try_download(sym) -> tuple[pd.DataFrame | None, str | None]:
         for attempt in range(max_retries):
             try:
                 # Silenciar la salida de yfinance
@@ -275,10 +285,12 @@ def download_data_safe(ticker, period="1y", interval="1d", max_retries=3):
                         group_by="column",
                     )
 
+                if stock_data is None or stock_data.empty:
+                    return None, None
                 if isinstance(stock_data.columns, pd.MultiIndex):
                     stock_data.columns = stock_data.columns.get_level_values(0)
 
-                stock_data.dropna(inplace=True)
+                stock_data = stock_data.dropna()
                 if stock_data.empty:
                     return None, None
 
@@ -291,7 +303,8 @@ def download_data_safe(ticker, period="1y", interval="1d", max_retries=3):
                 if attempt < max_retries - 1:
                     time.sleep(2)
                 else:
-                    return None, f"Error después de {max_retries} intentos: {str(exc)}"
+                    return None, f"Error después de {max_retries} intentos: {exc}"
+        return None, None
 
     data, err = try_download(ticker)
     if data is not None:
@@ -328,6 +341,7 @@ def period_for_week_count(week_count, configured_period):
 
 
 def load_tickers(filename):
+    """Lee una lista de símbolos y conserva su notación para TradingView."""
     try:
         with open(filename, "r", encoding="utf-8") as file:
             content = file.read()
@@ -403,6 +417,7 @@ def tradingview_symbol_for_result(ticker):
 
 
 def normalize_ticker(ticker):
+    """Convierte la notación de entrada al símbolo que utiliza Yahoo Finance."""
     ticker = ticker.upper().strip()
     if not ticker:
         return ""
@@ -448,6 +463,7 @@ def normalize_ticker(ticker):
 
 
 def get_trailing_eps(ticker):
+    """Devuelve el beneficio por acción cuando es comparable con la cotización."""
     try:
         ticker_obj = yf.Ticker(normalize_ticker(ticker))
         info = getattr(ticker_obj, "info", None) or {}
@@ -735,19 +751,16 @@ def calculate_indicators(
     )
     data["adx_strong"] = data["adx"] >= adx_threshold
 
-    eps_available = (
-        eps_ttm is not None and np.isfinite(float(eps_ttm)) and float(eps_ttm) != 0
-    )
-    per_available = eps_available or (
-        pe_ratio is not None and np.isfinite(float(pe_ratio))
-    )
-    if eps_available:
-        data["per"] = data["Close"] / float(eps_ttm)
+    eps = float(eps_ttm) if eps_ttm is not None else np.nan
+    per_available = True
+    if np.isfinite(eps) and eps != 0:
+        data["per"] = data["Close"] / eps
         data["per_support"] = (data["per"] > 0) & (data["per"] < per_max)
-    elif per_available:
+    elif pe_ratio is not None and np.isfinite(float(pe_ratio)):
         data["per"] = float(pe_ratio)
         data["per_support"] = (float(pe_ratio) > 0) & (float(pe_ratio) < per_max)
     else:
+        per_available = False
         data["per"] = np.nan
         data["per_support"] = False
 
@@ -984,7 +997,9 @@ def python_time_from_qt(value):
 
 
 class OptionsDialog(QDialog):
-    option_changed = pyqtSignal(object)
+    """Editor de los parámetros del análisis."""
+
+    option_changed = pyqtSignal(object, arguments=["options"])
 
     def __init__(self, options, parent=None):
         super().__init__(parent)
@@ -1088,9 +1103,11 @@ class OptionsDialog(QDialog):
         )
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        self.buttons.button(
+        restore_button = self.buttons.button(
             QDialogButtonBox.StandardButton.RestoreDefaults
-        ).clicked.connect(self.restore_defaults)
+        )
+        if restore_button is not None:
+            restore_button.clicked.connect(self.restore_defaults)
 
         layout = QVBoxLayout()
         layout.addLayout(form)
@@ -1210,6 +1227,8 @@ class ChartDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
+        if QWebEngineView is None:
+            raise RuntimeError("Qt WebEngine no está disponible.")
         self.web_view = QWebEngineView(self)
 
         encoded_symbol = quote(tv_symbol, safe="")
@@ -1239,10 +1258,12 @@ class ChartDialog(QDialog):
 
 
 class AnalysisThread(QThread):
-    progress = pyqtSignal(str)
-    result_ready = pyqtSignal(object)
-    finished = pyqtSignal(object)
-    error = pyqtSignal(str)
+    """Descarga cotizaciones y emite los resultados de cada ticker."""
+
+    progress = pyqtSignal(str, arguments=["message"])
+    result_ready = pyqtSignal(object, arguments=["result"])
+    finished = pyqtSignal(object, arguments=["results"])
+    error = pyqtSignal(str, arguments=["message"])
 
     def __init__(self, tickers, analysis_mode="normal"):
         super().__init__()
@@ -1257,8 +1278,8 @@ class AnalysisThread(QThread):
     def run(self):
         results = []
         benchmark = None
+        data_period = period_for_week_count(MIN_MAX_WEEKS, PERIOD)
         if self.tickers and not self._stop_requested:
-            data_period = period_for_week_count(MIN_MAX_WEEKS, PERIOD)
             benchmark, _ = download_data_safe(
                 "^GSPC", period=data_period, interval=INTERVAL
             )
@@ -1396,7 +1417,9 @@ class AnalysisThread(QThread):
 
 
 class FundamentalDataThread(QThread):
-    data_ready = pyqtSignal(str, object)
+    """Consulta los fundamentales sin bloquear la interfaz."""
+
+    data_ready = pyqtSignal(str, object, arguments=["ticker", "metrics"])
 
     def __init__(self, tickers):
         super().__init__()
@@ -1429,7 +1452,9 @@ class FundamentalDataThread(QThread):
 
 
 class CompanyInfoThread(QThread):
-    info_ready = pyqtSignal(str, object)
+    """Carga la ficha y las velas históricas de un ticker."""
+
+    info_ready = pyqtSignal(str, object, arguments=["ticker", "details"])
 
     def __init__(self, ticker, interval="1d"):
         super().__init__()
@@ -1466,17 +1491,17 @@ class CompanyInfoThread(QThread):
             # yfinance puede devolver columnas multinivel en algunas versiones.
             if isinstance(history.columns, pd.MultiIndex):
                 history.columns = history.columns.get_level_values(0)
+            price_columns = ["Open", "High", "Low", "Close", "Volume"]
+            rows = history.dropna(subset=price_columns[:4])[price_columns]
             details["history"] = [
                 {
                     "Date": str(index),
                     **{
-                        key: (float(row[key]) if not pd.isna(row[key]) else 0.0)
-                        for key in ("Open", "High", "Low", "Close", "Volume")
+                        key: float(value) if not pd.isna(value) else 0.0
+                        for key, value in zip(price_columns, values)
                     },
                 }
-                for index, row in history.dropna(
-                    subset=["Open", "High", "Low", "Close"]
-                ).iterrows()
+                for index, *values in rows.itertuples(name=None)
             ]
         except Exception:
             pass
@@ -1486,10 +1511,11 @@ class CompanyInfoThread(QThread):
 class MiniPriceChart(QWidget):
     """Gráfico compacto de velas, medias móviles y volumen."""
 
-    double_clicked = pyqtSignal(str)
+    double_clicked = pyqtSignal(str, arguments=["ticker"])
 
-    def __init__(self, values, ticker="", parent=None):
-        super().__init__(parent)
+    def __init__(self, values, ticker="", parent: QWidget | None = None):
+        # Qt admite cualquier QWidget como padre, aunque el stub indique Self.
+        super().__init__(parent)  # pyright: ignore[reportArgumentType]
         self.values = values
         self.ticker = ticker
         self.setMinimumHeight(150)
@@ -1528,7 +1554,9 @@ class MiniPriceChart(QWidget):
         lo, hi = lo - pad, hi + pad
         span = hi - lo or 1
         xstep = (w - left - right) / max(1, len(data))
-        y_price = lambda value: top + (hi - value) * plot_h / span
+        def y_price(value):
+            return top + (hi - value) * plot_h / span
+
         # Fondo y rejilla tenue como en un gráfico bursátil clásico.
         painter.setPen(QPen(QColor("#d5dce1"), 1, Qt.PenStyle.DotLine))
         for line in range(5):
@@ -1621,6 +1649,7 @@ def export_a_punto(results, filename=A_PUNTO_FILE, min_score=A_PUNTO_MIN_SCORE):
 
 
 def export_unanalyzed_tickers(tickers, filename=FAILED_TICKERS_FILE):
+    """Guarda los tickers que no se pudieron analizar, sin duplicados."""
     values = list(
         dict.fromkeys(str(ticker).strip() for ticker in tickers if str(ticker).strip())
     )
@@ -1632,6 +1661,7 @@ def export_unanalyzed_tickers(tickers, filename=FAILED_TICKERS_FILE):
 
 
 def export_tradingview_watchlist(results, filename):
+    """Guarda los resultados agrupados por señal."""
     groups = {"Compra fuerte": [], "Compra": [], "Esperar": [], "Vender": []}
     for row in results:
         signal = str(row.get("Signal", "")).strip().upper()
@@ -1670,6 +1700,32 @@ def output_file_path(filename):
 
 
 class MainWindow(QMainWindow):
+    """Ventana principal del screener, definida en F_Trader_4.ui."""
+
+    # uic.loadUi asigna estos atributos a la ventana al cargar el formulario.
+    centralwidget: QWidget
+    E_Lista: QListView
+    E_Ticker: QTextEdit | QListView
+    E_Visor: QListView
+    E_Tiempo: QTextEdit | QLineEdit
+    E_Resultados: QTableWidget
+    B_Lista: QPushButton
+    B_Carpeta: QPushButton
+    B_Ticker: QPushButton
+    B_Bajadas: QPushButton
+    B_Subidas: QPushButton
+    B_Analizar: QPushButton
+    B_Cancelar: QPushButton
+    B_Reiniciar: QPushButton
+    B_LimpiarResultados: QPushButton
+    B_Salir: QPushButton
+    G_Resultados: QGroupBox
+    G_Analisis: QGroupBox
+    C_Tiempo: QCheckBox
+    lcd_Reloj: QLCDNumber
+    lcd_Loop: QLCDNumber
+    menuOpciones: QMenu
+
     def __init__(self):
         super().__init__()
 
@@ -1683,7 +1739,7 @@ class MainWindow(QMainWindow):
 
         self._open_chart_dialogs = []
 
-        uic.loadUi(UI_FILE, self)
+        uic.loadUi(UI_FILE, self)  # pyright: ignore[reportPrivateImportUsage]
         self.apply_visual_style()
         self.settings = QSettings("PyTrader", "PyTrader")
         self.app_options = self.load_app_options()
@@ -1693,36 +1749,21 @@ class MainWindow(QMainWindow):
         self.E_Lista_model = QStringListModel()
         self.E_Lista.setModel(self.E_Lista_model)
 
-        # Soportar dos tipos de widgets para E_Ticker: un view con modelo (QStringListModel)
-        # o un QTextEdit (más simple y editable por defecto).
-        self._ticker_is_model = False
-        try:
-            # Intentar usar como lista ligada a modelo
-            self.E_Ticker_model = QStringListModel()
-            self.E_Ticker.setModel(self.E_Ticker_model)
-            self.E_Ticker.setSelectionMode(self.E_Ticker.SelectionMode.SingleSelection)
-            self.E_Ticker.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
-            self._ticker_is_model = True
-        except (AttributeError, TypeError, RuntimeError):
-            # Si falla, tratamos E_Ticker como QTextEdit
-            self.E_Ticker_model = None
-            self._ticker_is_model = False
-            if isinstance(self.E_Ticker, QTextEdit):
-                # dejar el widget editable (por defecto ya lo es)
-                self.E_Ticker.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
-        # Señal para suprimir efectos durante cambios programáticos
         self._suppress_e_ticker_edit_signal = False
-        # Conectar señales para detectar edición del E_Ticker
-        try:
-            if self._ticker_is_model and self.E_Ticker_model is not None:
-                self.E_Ticker_model.dataChanged.connect(self.on_e_ticker_edited)
-                self.E_Ticker_model.rowsInserted.connect(self.on_e_ticker_edited)
-                self.E_Ticker_model.rowsRemoved.connect(self.on_e_ticker_edited)
-            else:
-                if isinstance(self.E_Ticker, QTextEdit):
-                    self.E_Ticker.textChanged.connect(self.on_e_ticker_edited)
-        except (AttributeError, TypeError, RuntimeError):
-            pass
+        self.E_Ticker_model: QStringListModel | None = None
+        ticker_input = self.E_Ticker
+        if isinstance(ticker_input, QListView):
+            ticker_model = QStringListModel()
+            self.E_Ticker_model = ticker_model
+            ticker_input.setModel(ticker_model)
+            ticker_input.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            ticker_input.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
+            ticker_model.dataChanged.connect(self.on_e_ticker_edited)
+            ticker_model.rowsInserted.connect(self.on_e_ticker_edited)
+            ticker_model.rowsRemoved.connect(self.on_e_ticker_edited)
+        else:
+            ticker_input.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+            ticker_input.textChanged.connect(self.on_e_ticker_edited)
 
         self.E_Visor_model = QStringListModel()
         self.E_Visor.setModel(self.E_Visor_model)
@@ -1778,16 +1819,20 @@ class MainWindow(QMainWindow):
         self.C_Tiempo.toggled.connect(self.on_c_tiempo_toggled)
         self.E_Tiempo.textChanged.connect(self.on_e_tiempo_edited)
 
-        self.E_Ticker.installEventFilter(self)
+        QObject.installEventFilter(self.E_Ticker, self)
         self.E_Resultados.setSortingEnabled(True)
         self.E_Resultados.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.E_Resultados.cellDoubleClicked.connect(self.on_result_double_clicked)
         self.E_Resultados.setAlternatingRowColors(True)
         self.E_Resultados.setShowGrid(False)
-        self.E_Resultados.verticalHeader().setVisible(False)
-        self.E_Resultados.verticalHeader().setDefaultSectionSize(30)
-        self.E_Resultados.viewport().setMouseTracking(True)
-        self.E_Resultados.viewport().installEventFilter(self)
+        results_header = self.E_Resultados.verticalHeader()
+        if results_header is not None:
+            results_header.setVisible(False)
+            results_header.setDefaultSectionSize(30)
+        results_viewport = self.E_Resultados.viewport()
+        if results_viewport is not None:
+            results_viewport.setMouseTracking(True)
+            QObject.installEventFilter(results_viewport, self)
         self.E_Fundamentales = QTableWidget(self.G_Resultados)
         self.E_Fundamentales.setObjectName("E_Fundamentales")
         self._resize_fundamentals_table()
@@ -1815,8 +1860,10 @@ class MainWindow(QMainWindow):
         )
         self.E_Fundamentales.setAlternatingRowColors(True)
         self.E_Fundamentales.setShowGrid(False)
-        self.E_Fundamentales.verticalHeader().setVisible(False)
-        self.E_Fundamentales.verticalHeader().setDefaultSectionSize(30)
+        fundamentals_header = self.E_Fundamentales.verticalHeader()
+        if fundamentals_header is not None:
+            fundamentals_header.setVisible(False)
+            fundamentals_header.setDefaultSectionSize(30)
         self.E_Fundamentales.cellDoubleClicked.connect(self.on_result_double_clicked)
         self.E_Fundamentales.hide()
         fundamental_widths = [85, 82, 190, 130, 125, 85, 95, 100, 80, 95, 130, 115, 90]
@@ -2285,15 +2332,15 @@ class MainWindow(QMainWindow):
         )
 
     def set_table_headers(self, headers):
+        """Vacía la tabla y aplica las columnas del análisis."""
         self.E_Resultados.setSortingEnabled(False)
         if not headers:
             headers = DEFAULT_RESULT_HEADERS
         self.E_Resultados.setColumnCount(len(headers))
         self.E_Resultados.setHorizontalHeaderLabels(headers)
         self.E_Resultados.setRowCount(0)
-        # Ajustar tamaño de columnas al tamaño de la ventana
-        try:
-            header = self.E_Resultados.horizontalHeader()
+        header = self.E_Resultados.horizontalHeader()
+        if header is not None:
             header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
             column_widths = {
@@ -2317,16 +2364,14 @@ class MainWindow(QMainWindow):
 
             for col, name in enumerate(headers):
                 self.E_Resultados.setColumnWidth(col, column_widths.get(name, 100))
-            score_col = headers.index("Score")
-            header.setSortIndicator(score_col, Qt.SortOrder.DescendingOrder)
-        except (AttributeError, TypeError, ValueError):
-            pass
+            if "Score" in headers:
+                header.setSortIndicator(headers.index("Score"), Qt.SortOrder.DescendingOrder)
         self.E_Resultados.setSortingEnabled(True)
 
     def clear_ticker_input(self):
         try:
             self._suppress_e_ticker_edit_signal = True
-            if self._ticker_is_model and self.E_Ticker_model is not None:
+            if self.E_Ticker_model is not None:
                 self.E_Ticker_model.setStringList([])
             elif isinstance(self.E_Ticker, QTextEdit):
                 self.E_Ticker.clear()
@@ -2338,7 +2383,7 @@ class MainWindow(QMainWindow):
         return ",".join(part for part in parts if part).upper()
 
     def _enforce_e_ticker_single_uppercase_line(self):
-        if self._ticker_is_model and self.E_Ticker_model is not None:
+        if self.E_Ticker_model is not None:
             current_items = [
                 self.E_Ticker_model.data(
                     self.E_Ticker_model.index(i, 0),
@@ -2563,8 +2608,9 @@ class MainWindow(QMainWindow):
         return unique_tickers
 
     def _load_loop_tickers(self):
-        if self.loop_source_type == "file":
-            tickers = load_tickers(self.loop_source_path)
+        source = self.loop_source_path
+        if self.loop_source_type == "file" and isinstance(source, (str, Path)):
+            tickers = load_tickers(source)
             if not tickers:
                 self.append_to_visor(
                     "Loop detenido: la lista no contiene tickers válidos."
@@ -2573,20 +2619,20 @@ class MainWindow(QMainWindow):
             self.append_to_visor(f"Loop: recargando lista {self.loop_source_path}")
             return tickers
 
-        if self.loop_source_type == "files":
-            tickers = self._load_list_tickers(self.loop_source_path, log_files=True)
+        if self.loop_source_type == "files" and isinstance(source, (list, tuple)):
+            tickers = self._load_list_tickers(source, log_files=True)
             if not tickers:
                 self.append_to_visor(
                     "Loop detenido: las listas no contienen tickers válidos."
                 )
                 return []
             self.append_to_visor(
-                f"Loop: recargando {len(self.loop_source_path)} listas"
+                f"Loop: recargando {len(source)} listas"
             )
             return tickers
 
-        if self.loop_source_type == "folder":
-            tickers = self._load_folder_tickers(self.loop_source_path)
+        if self.loop_source_type == "folder" and isinstance(source, (str, Path)):
+            tickers = self._load_folder_tickers(source)
             if not tickers:
                 self.append_to_visor(
                     "Loop detenido: la carpeta no contiene tickers válidos."
@@ -2598,10 +2644,13 @@ class MainWindow(QMainWindow):
         self.append_to_visor("Loop detenido: selecciona una lista o carpeta.")
         return []
 
-    def eventFilter(self, source, event):
+    def eventFilter(self, source: QObject | None, event: QEvent | None) -> bool:
+        """Abre la ficha al pasar por un ticker y admite Intro para analizarlo."""
+        if event is None:
+            return False
         if source is self.E_Resultados.viewport():
-            if event.type() == QEvent.Type.MouseMove:
-                index = self.E_Resultados.indexAt(event.pos())
+            if isinstance(event, QMouseEvent) and event.type() == QEvent.Type.MouseMove:
+                index = self.E_Resultados.indexAt(event.position().toPoint())
                 header = (
                     self.E_Resultados.horizontalHeaderItem(index.column())
                     if index.isValid()
@@ -2628,11 +2677,16 @@ class MainWindow(QMainWindow):
                 self._company_info_timer.stop()
                 self._ticker_hover = None
                 self._hide_company_info_popup()
-        if source is self.E_Ticker and event.type() == QEvent.Type.KeyPress:
+        if (
+            source is self.E_Ticker
+            and isinstance(event, QKeyEvent)
+            and event.type() == QEvent.Type.KeyPress
+        ):
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self.on_b_analizar()
                 return True
-        return super().eventFilter(source, event)
+        # Qt entrega el QObject observado, no una instancia de MainWindow.
+        return super().eventFilter(source, event)  # pyright: ignore[reportArgumentType]
 
     def _show_hover_company_info(self):
         hover = self._ticker_hover
@@ -2862,12 +2916,8 @@ class MainWindow(QMainWindow):
                 value = (
                     metrics.get(key) if metrics and not metrics.get("error") else None
                 )
-                if kind == "market_cap":
-                    value = (
-                        (value, metrics.get("currency") or "")
-                        if value is not None
-                        else None
-                    )
+                if kind == "market_cap" and metrics is not None and value is not None:
+                    value = (value, metrics.get("currency") or "")
                 item = QTableWidgetItem(self._format_fundamental_value(value, kind))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 table.setItem(row, column, item)
@@ -2877,8 +2927,7 @@ class MainWindow(QMainWindow):
         self.apply_signal_filter()
 
     def refresh_company_cards(self):
-        while self._company_cards_layout.count():
-            item = self._company_cards_layout.takeAt(0)
+        while (item := self._company_cards_layout.takeAt(0)) is not None:
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
@@ -2936,7 +2985,8 @@ class MainWindow(QMainWindow):
                     "1mo": ("mensuales", "10 años"),
                 }.get(self._chart_interval, ("diarias", "1 año"))
                 chart.setToolTip(
-                    f"{details.get('name', ticker)} · {details.get('market', 'Mercado no disponible')} · "
+                    f"{details.get('name', ticker)} · "
+                    f"{details.get('market', 'Mercado no disponible')} · "
                     f"{details.get('sector', 'Sector no disponible')}\n"
                     f"Velas {label} · {period} · medias móviles 20, 50 y 200"
                 )
@@ -2984,10 +3034,13 @@ class MainWindow(QMainWindow):
         hover = self._ticker_hover
         if not hover or hover[2] != ticker:
             return
-        index = self.E_Resultados.model().index(hover[0], hover[1])
+        model = self.E_Resultados.model()
+        viewport = self.E_Resultados.viewport()
+        if model is None or viewport is None:
+            return
+        index = model.index(hover[0], hover[1])
         rect = self.E_Resultados.visualRect(index)
-        if self._company_info_popup is not None:
-            self._company_info_popup.close()
+        self._hide_company_info_popup()
         popup = QFrame(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
         popup.setObjectName("CompanyInfoPopup")
         popup.setStyleSheet(
@@ -3007,9 +3060,7 @@ class MainWindow(QMainWindow):
         chart.interval = details.get("interval", self._chart_interval)
         layout.addWidget(chart)
         popup.adjustSize()
-        popup.move(
-            self.E_Resultados.viewport().mapToGlobal(rect.bottomLeft()) + QPoint(0, 4)
-        )
+        popup.move(viewport.mapToGlobal(rect.bottomLeft()) + QPoint(0, 4))
         popup.show()
         self._company_info_popup = popup
 
@@ -3083,8 +3134,10 @@ class MainWindow(QMainWindow):
         self.start_analysis(tickers, clear_results=False)
 
     def get_selected_tracker(self):
-        if self._ticker_is_model:
-            selected_indexes = self.E_Ticker.selectionModel().selectedIndexes()
+        ticker_input = self.E_Ticker
+        if isinstance(ticker_input, QListView):
+            selection = ticker_input.selectionModel()
+            selected_indexes = selection.selectedIndexes() if selection is not None else []
             if selected_indexes:
                 return selected_indexes[0].data()
             if self.E_Ticker_model and self.E_Ticker_model.rowCount() > 0:
@@ -3093,17 +3146,15 @@ class MainWindow(QMainWindow):
                     Qt.ItemDataRole.DisplayRole,
                 )
             return None
-        else:
-            text = self.E_Ticker.toPlainText().strip()
-            if not text:
-                return None
-            # devolver la primera línea
-            return text.splitlines()[0].strip()
+
+        text = ticker_input.toPlainText().strip()
+        return text.splitlines()[0].strip() if text else None
 
     def parse_tickers_from_model(self):
+        """Devuelve los tickers normalizados en el orden de entrada."""
         # Extrae y normaliza tickers desde el modelo editable de E_Ticker
         combined = []
-        if self._ticker_is_model and self.E_Ticker_model:
+        if self.E_Ticker_model is not None:
             raw_items = [
                 self.E_Ticker_model.data(
                     self.E_Ticker_model.index(i, 0),
@@ -3112,10 +3163,10 @@ class MainWindow(QMainWindow):
                 for i in range(self.E_Ticker_model.rowCount())
             ]
             iterator = raw_items
+        elif isinstance(self.E_Ticker, QTextEdit):
+            iterator = self.E_Ticker.toPlainText().splitlines()
         else:
-            text = self.E_Ticker.toPlainText()
-            # dividir en líneas
-            iterator = [ln for ln in text.splitlines()]
+            iterator = []
 
         for it in iterator:
             if it is None:
@@ -3219,25 +3270,16 @@ class MainWindow(QMainWindow):
             pass
 
     def on_result_double_clicked(self, row, _column):
-        ticker_col = None
-        for col in range(self.E_Resultados.columnCount()):
-            header_item = self.E_Resultados.horizontalHeaderItem(col)
+        """Abre el gráfico del ticker en la tabla que recibió el doble clic."""
+        sender = self.sender()
+        table = sender if isinstance(sender, QTableWidget) else self.E_Resultados
+        for col in range(table.columnCount()):
+            header_item = table.horizontalHeaderItem(col)
             if header_item and header_item.text() == "Ticker":
-                ticker_col = col
-                break
-
-        if ticker_col is None:
-            return
-
-        item = self.E_Resultados.item(row, ticker_col)
-        if item is None:
-            return
-
-        ticker = item.text().strip()
-        if not ticker:
-            return
-
-        self.open_ticker_chart(ticker)
+                item = table.item(row, col)
+                if item is not None and (ticker := item.text().strip()):
+                    self.open_ticker_chart(ticker)
+                return
 
     def open_ticker_chart(self, ticker):
         ticker = str(ticker).strip()
@@ -3245,7 +3287,7 @@ class MainWindow(QMainWindow):
             return
         tv_symbol = build_tradingview_symbol(ticker)
 
-        if not HAS_WEBENGINE:
+        if QWebEngineView is None:
             self.append_to_visor(
                 "Falta el paquete 'PyQt6-WebEngine' para mostrar el gráfico embebido "
                 "(instálalo con: pip install PyQt6-WebEngine). Abriendo en el navegador..."
@@ -3288,11 +3330,7 @@ class MainWindow(QMainWindow):
         # siempre cada celda por el nombre del encabezado evita desplazar
         # los valores cuando cambia el orden o el contenido del diccionario.
         columns = [
-            (
-                self.E_Resultados.horizontalHeaderItem(col).text()
-                if self.E_Resultados.horizontalHeaderItem(col)
-                else ""
-            )
+            header.text() if (header := self.E_Resultados.horizontalHeaderItem(col)) else ""
             for col in range(self.E_Resultados.columnCount())
         ]
 
@@ -3528,9 +3566,9 @@ class MainWindow(QMainWindow):
     def on_b_generar_lista(self):
         """Exporta los resultados que permanecen visibles con el filtro actual."""
         columns = {
-            self.E_Resultados.horizontalHeaderItem(col).text().strip().lower(): col
+            header.text().strip().lower(): col
             for col in range(self.E_Resultados.columnCount())
-            if self.E_Resultados.horizontalHeaderItem(col)
+            if (header := self.E_Resultados.horizontalHeaderItem(col)) is not None
         }
         ticker_column = columns.get("ticker")
         signal_column = columns.get("signal", columns.get("señal"))
@@ -3714,6 +3752,6 @@ class MainWindow(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
+    main_window = MainWindow()
+    main_window.show()
     sys.exit(app.exec())

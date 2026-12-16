@@ -2,8 +2,8 @@
 
 # ***********************************************************
 #
-#            11/12/2026
-#            Mi Screener V8.04
+#            16/12/2026
+#            Mi Screener V8.05
 #
 # ***********************************************************
 import contextlib
@@ -115,6 +115,7 @@ RESULTS_DIR = APP_DIR / "resultados"
 # Conserva la notacion original MERCADO:TICKER para poder reconstruir
 # las listas de salida exactamente en el formato de TradingView.
 ORIGINAL_TICKER_MAP = {}
+YAHOO_EXCHANGE_BY_TICKER: dict[str, str] = {}
 A_PUNTO_FILE = "Mi_Screener.txt"
 A_PUNTO_MIN_SCORE = 70
 FAILED_TICKERS_FILE = "No_Analizados.txt"
@@ -386,6 +387,17 @@ TV_SUFFIX_EXCHANGE_MAP = {
 }
 
 
+TV_YAHOO_EXCHANGE_MAP = {
+    "NMS": "NASDAQ",
+    "NGM": "NASDAQ",
+    "NCM": "NASDAQ",
+    "NYQ": "NYSE",
+    "ASE": "AMEX",
+    "PCX": "AMEX",
+    "PNK": "OTC",
+}
+
+
 def build_tradingview_symbol(ticker):
     """
     Convierte un ticker (posiblemente con sufijo estilo Yahoo Finance, p.ej. 'SAN.MC')
@@ -465,8 +477,12 @@ def normalize_ticker(ticker):
 def get_trailing_eps(ticker):
     """Devuelve el beneficio por acción cuando es comparable con la cotización."""
     try:
-        ticker_obj = yf.Ticker(normalize_ticker(ticker))
+        normalized = normalize_ticker(ticker)
+        ticker_obj = yf.Ticker(normalized)
         info = getattr(ticker_obj, "info", None) or {}
+        exchange = info.get("exchange")
+        if isinstance(exchange, str):
+            YAHOO_EXCHANGE_BY_TICKER[normalized] = exchange
         if (
             info.get("currency")
             and info.get("financialCurrency")
@@ -1660,35 +1676,34 @@ def export_unanalyzed_tickers(tickers, filename=FAILED_TICKERS_FILE):
     return output_path, len(values)
 
 
-def export_tradingview_watchlist(results, filename):
-    """Guarda los resultados agrupados por señal."""
-    groups = {"Compra fuerte": [], "Compra": [], "Esperar": [], "Vender": []}
+def export_tradingview_watchlist(results, filename, *, buys_only=False):
+    """Guarda símbolos BOLSA:TICKER en una sola línea separada por comas."""
+    buy_signals = {"COMPRA", "COMPRA FUERTE", "COMPRA TEMPRANA"}
+    symbols = {}
+    skipped = {}
     for row in results:
         signal = str(row.get("Signal", "")).strip().upper()
-        heading = (
-            "Compra fuerte"
-            if "COMPRA FUERTE" in signal
-            else (
-                "Compra"
-                if "COMPRA" in signal
-                else (
-                    "Esperar"
-                    if "ESPERA" in signal or "ESPERAR" in signal
-                    else "Vender" if "VENTA" in signal or "VENDER" in signal else None
-                )
-            )
-        )
-        symbol = tradingview_symbol_for_result(row.get("Ticker", ""))
-        if heading and symbol:
-            groups[heading].append(symbol)
+        if buys_only and signal not in buy_signals:
+            continue
+        ticker = str(row.get("Ticker") or "").strip()
+        if not ticker:
+            continue
+        symbol = tradingview_symbol_for_result(ticker)
+        if ":" not in symbol:
+            yahoo_exchange = YAHOO_EXCHANGE_BY_TICKER.get(normalize_ticker(ticker))
+            exchange = TV_YAHOO_EXCHANGE_MAP.get(yahoo_exchange)
+            if exchange:
+                symbol = f"{exchange}:{symbol}"
+        exchange, _, code = symbol.partition(":")
+        if exchange and code:
+            symbols[symbol] = None
+        else:
+            skipped[ticker] = None
+    if not symbols:
+        return None, 0, list(skipped)
     path = output_file_path(filename)
-    with path.open("w", encoding="utf-8", newline="") as file:
-        for heading, symbols in groups.items():
-            if symbols:
-                file.write(
-                    "###" + heading + "," + ",".join(dict.fromkeys(symbols)) + "\n"
-                )
-    return path, sum(len(dict.fromkeys(items)) for items in groups.values())
+    path.write_text(",".join(symbols), encoding="utf-8")
+    return path, len(symbols), list(skipped)
 
 
 def output_file_path(filename):
@@ -1935,7 +1950,7 @@ class MainWindow(QMainWindow):
         self._suppress_e_tiempo_edit_signal = False
         self.cumulative_results = []
         self.analysis_clear_results = False
-        self.analysis_replace_results = False
+        self.analysis_is_loop_cycle = False
         self.analysis_show_current_results = False
         self.analysis_mode = "normal"
         self._loop_market_close_handled = False
@@ -3221,13 +3236,13 @@ class MainWindow(QMainWindow):
         self,
         tickers,
         clear_results=False,
-        replace_results=False,
+        loop_cycle=False,
         show_current_results=False,
     ):
         self._stop_loop_timer()
         self.current_tickers = list(tickers)
         self.analysis_clear_results = clear_results
-        self.analysis_replace_results = replace_results
+        self.analysis_is_loop_cycle = loop_cycle
         self.analysis_show_current_results = show_current_results
         self.cumulative_results = []
         self.set_table_headers([])
@@ -3469,9 +3484,7 @@ class MainWindow(QMainWindow):
                 item.setForeground(QBrush(QColor("#8a2f2f")))
 
     def on_analysis_finished(self, results):
-        was_loop_cycle = bool(
-            self.analysis_replace_results and self.C_Tiempo.isChecked()
-        )
+        was_loop_cycle = self.analysis_is_loop_cycle
         if self.analysis_mode == "high":
             results = [row for row in results if row.get("Máximo semanas") == "SI"]
         elif self.analysis_mode == "low":
@@ -3484,7 +3497,7 @@ class MainWindow(QMainWindow):
         self.B_Reiniciar.setEnabled(bool(self.current_tickers))
         self._schedule_next_timed_analysis()
 
-        self.analysis_replace_results = False
+        self.analysis_is_loop_cycle = False
         self.analysis_show_current_results = False
 
         try:
@@ -3533,12 +3546,17 @@ class MainWindow(QMainWindow):
         if was_loop_cycle:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             try:
-                path, count = export_tradingview_watchlist(
-                    sorted_results, f"Loop_{stamp}.txt"
+                path, count, skipped = export_tradingview_watchlist(
+                    sorted_results, f"Loop_{stamp}.txt", buys_only=True
                 )
-                self.append_to_visor(
-                    f"Lista TradingView del loop: {count} valores -> {path}"
-                )
+                if path:
+                    self.append_to_visor(
+                        f"Lista TradingView del loop: {count} compras -> {path}"
+                    )
+                else:
+                    self.append_to_visor("Loop: no hay compras exportables a TradingView.")
+                if skipped:
+                    self.append_to_visor(f"Sin bolsa identificada: {', '.join(skipped)}")
             except (OSError, TypeError, ValueError) as exc:
                 self.append_to_visor(f"Error creando lista TradingView del loop: {exc}")
 
@@ -3692,7 +3710,7 @@ class MainWindow(QMainWindow):
             return
 
         self.current_tickers = tickers
-        self.start_analysis(tickers, replace_results=True)
+        self.start_analysis(tickers, loop_cycle=True)
 
     def on_b_carpeta(self):
         folder_path = QFileDialog.getExistingDirectory(
@@ -3747,7 +3765,7 @@ class MainWindow(QMainWindow):
 
         tickers = list(self.current_tickers)
         self.append_to_visor("Reiniciando análisis desde el principio...")
-        self.start_analysis(tickers, clear_results=True, replace_results=True)
+        self.start_analysis(tickers, clear_results=True)
 
 
 if __name__ == "__main__":

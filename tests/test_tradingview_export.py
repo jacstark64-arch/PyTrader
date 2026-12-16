@@ -51,3 +51,57 @@ def test_loop_does_not_create_empty_watchlist(monkeypatch, tmp_path):
 
     assert result == (None, 0, [])
     assert not list(tmp_path.iterdir())
+
+
+def test_timed_analysis_exports_buys_and_manual_export_uses_visible_rows(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = trader.QApplication.instance() or trader.QApplication([])
+    window = trader.MainWindow()
+    results = [
+        {"Ticker": ticker, "Signal": signal, "Score": score, "Fecha": "2025-01-02"}
+        for ticker, signal, score in (
+            ("NASDAQ:AAPL", "COMPRA FUERTE", 99),
+            ("BME:SAN", "COMPRA TEMPRANA", 95),
+            ("NYSE:IBM", "VENTA", 90),
+            ("NASDAQ:MSFT", "ESPERA", 85),
+        )
+    ]
+    monkeypatch.setattr(trader, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(trader, "MIN_SCORE_TO_DISPLAY", 80)
+    monkeypatch.setattr(trader, "send_high_score_email", lambda _: (False, "Sin correo"))
+    monkeypatch.setattr(
+        trader.AnalysisThread, "run", lambda thread: thread.finished.emit(results)
+    )
+    monkeypatch.setattr(window, "_is_loop_time_allowed", lambda: True)
+    monkeypatch.setattr(
+        window, "_load_loop_tickers", lambda: [row["Ticker"] for row in results]
+    )
+    monkeypatch.setattr(window, "_schedule_next_timed_analysis", lambda: None)
+
+    try:
+        window.C_Tiempo.blockSignals(True)
+        window.C_Tiempo.setChecked(True)
+        window.C_Tiempo.blockSignals(False)
+        window.set_signal_filter("vender")
+
+        window.on_loop_timer_timeout()
+        assert window.analysis_thread.wait(5000)
+        app.processEvents()
+
+        (loop_file,) = tmp_path.glob("Loop_*.txt")
+        assert loop_file.read_text(encoding="utf-8") == "NASDAQ:AAPL,BME:SAN"
+        loop_file.unlink()
+
+        window.on_b_reiniciar()
+        assert window.analysis_thread.wait(5000)
+        app.processEvents()
+
+        assert not list(tmp_path.glob("Loop_*.txt"))
+        window.on_b_generar_lista()
+        assert (tmp_path / "Mi_Screener.txt").read_text(encoding="utf-8") == (
+            "###Vender,NYSE:IBM\n"
+        )
+    finally:
+        window.close()
